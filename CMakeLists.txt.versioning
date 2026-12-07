@@ -1,13 +1,14 @@
-# This CMake module is used to generate semantic version information for the AWS IoT Device Client
-# and inject it into our source code, making the version information available to the compiled binary
-# so that it can be written to the logs for debugging purposes. To increment the major/minor versions
-# of the device client, this module expects to find a git tag in the form of "v1.0", where the first number
-# is the major version and the second number is the minor version. This module will search starting at HEAD
-# until it finds the latest versioned tag - git tags that do not start with "v" will be ignored.
+# This CMake module generates the AWS IoT Device Client version and injects it into the source code
+# (Version.h), so the binary can print it (-v / --version) and write it to the logs.
 #
-# Additionally, the PATCH version of the version number is automatically incremented based on the number of commits
-# that we see between the current revision and the latest Git tag. For more information on Semantic Versioning,
-# check out https://semver.org/ and for more information on Git tags, check out https://git-scm.com/book/en/v2/Git-Basics-Tagging
+# The version is based on the nearest git tag that starts with "v" and a digit, and always ends with the
+# short commit hash:
+#   - on a tag, or after one of our release tags: "<tag>-<commit>", e.g. "v1.10.1.1-imx6ul-fec4a57"
+#   - after an upstream-style tag (vX.Y.Z):       "<tag>.<N>-<commit>", N commits since it, e.g. "v1.10.1.8-f75e325"
+#   - built with uncommitted changes:             "-dirty" is appended
+# Releases are made by tagging the release commit (see docs/VERSION.md).
+#
+# Without git (source archive) or with -DGIT_VERSION=OFF, the version is read from the .version file.
 
 cmake_minimum_required(VERSION 3.10)
 
@@ -19,7 +20,9 @@ execute_process(COMMAND git log --pretty=format:'%h' -n 1
                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                 OUTPUT_VARIABLE GIT_INFO)
 
-function (load_version_from_file)
+# A macro, not a function: the variables it sets must be visible to the caller. (As a function, the
+# fallback silently produced an empty version.)
+macro (load_version_from_file)
     # Git is not available (this is the case if the source is packaged as an archive), get version from file
     file(STRINGS ${CMAKE_SOURCE_DIR}/.version ${PROJECT_NAME}_VERSION_LIST)
     string(REPLACE "*" ";" ${PROJECT_NAME}_VERSION_LIST ${${PROJECT_NAME}_VERSION_LIST})
@@ -33,91 +36,91 @@ function (load_version_from_file)
     list(GET ${PROJECT_NAME}_VERSION_LIST 6 ${PROJECT_NAME}_VERSION_GIT_SHA)
     unset(${PROJECT_NAME}_VERSION_LIST)
 
-    message("-- Failed to infer patch version from git, loaded AWS IoT Device Client version from file: ${${PROJECT_NAME}_VERSION_STRING_FULL}")
-endfunction()
+    message("-- Loaded AWS IoT Device Client version from .version: ${${PROJECT_NAME}_VERSION_STRING_FULL}")
+endmacro()
 
-if (GIT_VERSION AND NOT ${GIT_INFO} STREQUAL "")
-    message("-- Using Git to calculate AWS IoT Device Client version information...")
 
-    # Get first tag with major and minor of the latest tag. 
-    execute_process(
-        COMMAND bash -c "
-            read LATEST_MAJOR_VERSION LATEST_MINOR_VERSION < <(git describe --abbrev=0 --tags | awk -F. '
-            {
-                gsub(/^v/, \"\", \$0)
-
-                split(\$0, parts, \".\")
-                LATEST_MAJOR_VERSION = parts[1]
-                LATEST_MINOR_VERSION = parts[2]
-                print LATEST_MAJOR_VERSION, LATEST_MINOR_VERSION
-
-            }')
-            git tag --sort=creatordate | grep -E \"^v?\${LATEST_MAJOR_VERSION}\.\${LATEST_MINOR_VERSION}(\\.\[0-9]+)?\" | head -n 1
-        "
+# Version from the nearest tag (always ends with the commit hash):
+#   on a tag, or after one of our release tags  -> <tag>-<commit>       e.g. v1.10.1.1-imx6ul-fec4a57
+#   after an upstream-style tag (vX.Y.Z)        -> <tag>.<N>-<commit>   e.g. v1.10.1.8-f75e325
+#   uncommitted changes                         -> the above plus "-dirty"
+# Only tags starting with "v" and a digit are considered.
+if (GIT_VERSION AND NOT "${GIT_INFO}" STREQUAL "")
+    execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --abbrev=0 --match "v[0-9]*"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        OUTPUT_VARIABLE ${PROJECT_NAME}_VERSION_STRING
+        OUTPUT_VARIABLE version_tag
         OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE exit)
+        ERROR_QUIET
+        RESULT_VARIABLE describe_result)
 
-    if (NOT exit EQUAL 0)
-        load_version_from_file()
+    if (describe_result EQUAL 0 AND NOT "${version_tag}" STREQUAL "")
+        execute_process(COMMAND ${GIT_EXECUTABLE} rev-list ${version_tag}..HEAD --count
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            OUTPUT_VARIABLE version_ahead
+            OUTPUT_STRIP_TRAILING_WHITESPACE)
+        execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            OUTPUT_VARIABLE version_sha
+            OUTPUT_STRIP_TRAILING_WHITESPACE)
+
+        # Uncommitted changes in tracked files (.version is excluded because this script may rewrite it)
+        execute_process(COMMAND ${GIT_EXECUTABLE} status --porcelain --untracked-files=no -- . ":!.version"
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            OUTPUT_VARIABLE version_dirty_files
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE status_result)
+        set(version_dirty "")
+        if (status_result EQUAL 0 AND NOT "${version_dirty_files}" STREQUAL "")
+            set(version_dirty "-dirty")
+        endif ()
+
+        if (version_ahead GREATER 0 AND version_tag MATCHES "^v[0-9]+(\\.[0-9]+)?(\\.[0-9]+)?$")
+            # After an upstream-style tag (v1.10.1): add the number of commits since it, e.g. v1.10.1.8-f75e325
+            set(${PROJECT_NAME}_VERSION_STRING_FULL ${version_tag}.${version_ahead}-${version_sha}${version_dirty})
+        else ()
+            # On any tag, or after one of our release tags: tag and commit, e.g. v1.10.1.1-imx6ul-fec4a57
+            set(${PROJECT_NAME}_VERSION_STRING_FULL ${version_tag}-${version_sha}${version_dirty})
+        endif ()
+        set(${PROJECT_NAME}_VERSION_STRING ${version_tag})
+
+        # Numeric parts, kept for the .version file: first three numbers of the tag
+        string(REGEX MATCHALL "[0-9]+" version_numbers ${version_tag})
+        list(LENGTH version_numbers version_numbers_count)
+        set(${PROJECT_NAME}_VERSION_MAJOR 0)
+        set(${PROJECT_NAME}_VERSION_MINOR 0)
+        set(${PROJECT_NAME}_VERSION_PATCH 0)
+        if (version_numbers_count GREATER 0)
+            list(GET version_numbers 0 ${PROJECT_NAME}_VERSION_MAJOR)
+        endif ()
+        if (version_numbers_count GREATER 1)
+            list(GET version_numbers 1 ${PROJECT_NAME}_VERSION_MINOR)
+        endif ()
+        if (version_numbers_count GREATER 2)
+            list(GET version_numbers 2 ${PROJECT_NAME}_VERSION_PATCH)
+        endif ()
+        set(${PROJECT_NAME}_VERSION_AHEAD ${version_ahead})
+        set(${PROJECT_NAME}_VERSION_GIT_SHA ${version_sha})
+
+        message("-- Generated AWS IoT Device Client version: ${${PROJECT_NAME}_VERSION_STRING_FULL}")
+
+        # Save version to file (used when Git is not available or GIT_VERSION is disabled). .version is tracked
+        # by git, so builds that should leave the working tree untouched (such as build-imx6ul.sh) turn this off
+        # with -DWRITE_VERSION_FILE=OFF.
+        if (WRITE_VERSION_FILE)
+            file(WRITE ${CMAKE_SOURCE_DIR}/.version ${${PROJECT_NAME}_VERSION_STRING_FULL}
+                "*" ${${PROJECT_NAME}_VERSION_STRING}
+                "*" ${${PROJECT_NAME}_VERSION_MAJOR}
+                "*" ${${PROJECT_NAME}_VERSION_MINOR}
+                "*" ${${PROJECT_NAME}_VERSION_PATCH}
+                "*" ${${PROJECT_NAME}_VERSION_AHEAD}
+                "*" ${${PROJECT_NAME}_VERSION_GIT_SHA})
+        endif ()
+
+        # exit from cmake processing
         return()
-    endif()
+    endif ()
+endif ()
 
-    # Determine how many commits since last tag
-    execute_process(COMMAND ${GIT_EXECUTABLE} rev-list ${${PROJECT_NAME}_VERSION_STRING}..HEAD --count
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        OUTPUT_VARIABLE ${PROJECT_NAME}_VERSION_AHEAD
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE exit)
-
-    if (NOT exit EQUAL 0)
-        load_version_from_file()
-        return()
-    endif()
-
-    # Get current commit SHA from git
-    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        OUTPUT_VARIABLE ${PROJECT_NAME}_VERSION_GIT_SHA
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE exit)
-
-    if (NOT exit EQUAL 0)
-        load_version_from_file()
-        return()
-    endif()
-
-    # Collect the partial versions into a list
-    string(REGEX MATCHALL "[0-9]+" ${PROJECT_NAME}_PARTIAL_VERSION_LIST
-        ${${PROJECT_NAME}_VERSION_STRING})
-
-    # Set the version numbers
-    list(GET ${PROJECT_NAME}_PARTIAL_VERSION_LIST
-        0 ${PROJECT_NAME}_VERSION_MAJOR)
-    list(GET ${PROJECT_NAME}_PARTIAL_VERSION_LIST
-        1 ${PROJECT_NAME}_VERSION_MINOR)
-    set(${PROJECT_NAME}_VERSION_PATCH ${${PROJECT_NAME}_VERSION_AHEAD})
-
-    # Unset the list
-    unset(${PROJECT_NAME}_PARTIAL_VERSION_LIST)
-
-    # Set full project version string
-    set(${PROJECT_NAME}_VERSION_STRING_FULL
-            v${${PROJECT_NAME}_VERSION_MAJOR}.${${PROJECT_NAME}_VERSION_MINOR}.${${PROJECT_NAME}_VERSION_PATCH}-${${PROJECT_NAME}_VERSION_GIT_SHA})
-
-
-    message("-- Generated AWS IoT Device Client version: ${${PROJECT_NAME}_VERSION_STRING_FULL}")
-    # Save version to file (which will be used when Git is not available
-    # or VERSION_UPDATE_FROM_GIT is disabled)
-    file(WRITE ${CMAKE_SOURCE_DIR}/.version ${${PROJECT_NAME}_VERSION_STRING_FULL}
-        "*" ${${PROJECT_NAME}_VERSION_STRING}
-        "*" ${${PROJECT_NAME}_VERSION_MAJOR}
-        "*" ${${PROJECT_NAME}_VERSION_MINOR}
-        "*" ${${PROJECT_NAME}_VERSION_PATCH}
-        "*" ${${PROJECT_NAME}_VERSION_AHEAD}
-        "*" ${${PROJECT_NAME}_VERSION_GIT_SHA})
-
-    # exit from cmake processing
-    return()
-endif()
+# GIT_VERSION is off or this is not a git checkout: use the version recorded in .version.
+# Without this the version was empty and --version printed a blank line.
+load_version_from_file()

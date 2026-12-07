@@ -499,6 +499,7 @@ namespace Aws
 
                 static constexpr char CLI_HELP[] = "--help";
                 static constexpr char CLI_VERSION[] = "--version";
+                static constexpr char CLI_VERSION_SHORT[] = "-v";
                 static constexpr char CLI_EXPORT_DEFAULT_SETTINGS[] = "--export-default-settings";
                 static constexpr char CLI_CONFIG_FILE[] = "--config-file";
 

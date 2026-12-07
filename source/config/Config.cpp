@@ -2511,6 +2511,7 @@ constexpr char Config::DEFAULT_CONFIG_FILE[];
 constexpr char Config::DEFAULT_SYSTEM_CONFIG_FILE[];
 constexpr char Config::CLI_HELP[];
 constexpr char Config::CLI_VERSION[];
+constexpr char Config::CLI_VERSION_SHORT[];
 constexpr char Config::CLI_EXPORT_DEFAULT_SETTINGS[];
 constexpr char Config::CLI_CONFIG_FILE[];
 constexpr char Config::DEFAULT_FLEET_PROVISIONING_RUNTIME_CONFIG_FILE[];
@@ -2528,7 +2529,7 @@ bool Config::CheckTerminalArgs(int argc, char **argv)
             PrintHelpMessage();
             return true;
         }
-        if (currentArg == CLI_VERSION)
+        if (currentArg == CLI_VERSION || currentArg == CLI_VERSION_SHORT)
         {
             PrintVersion();
             return true;
@@ -2920,7 +2921,7 @@ void Config::PrintHelpMessage()
         "Available sub-commands:\n"
         "\n"
         "%s:\t\t\t\t\t\t\t\t\tGet more help on commands\n"
-        "%s:\t\t\t\t\t\t\t\tOutput current version\n"
+        "%s, %s:\t\t\t\t\t\t\tOutput current version\n"
         "%s <JSON-File-Location>:\t\t\t\tExport default settings for the AWS IoT Device Client binary to the specified "
         "file "
         "and exit "
@@ -2978,6 +2979,7 @@ void Config::PrintHelpMessage()
     cout << FormatMessage(
         helpMessageTemplate,
         CLI_HELP,
+        CLI_VERSION_SHORT,
         CLI_VERSION,
         CLI_EXPORT_DEFAULT_SETTINGS,
         CLI_CONFIG_FILE,

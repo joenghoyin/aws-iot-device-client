@@ -5,6 +5,7 @@
 #include "../../source/config/Config.h"
 #include "../../source/util/FileUtils.h"
 #include "../../source/util/UniqueString.h"
+#include "Version.h"
 
 #include <regex>
 #include <string>
@@ -1684,4 +1685,51 @@ TEST_F(ConfigTestFixture, HTTPProxyConfigNoAuth)
     ASSERT_EQ(8888, httpProxyConfig.proxyPort.value());
     ASSERT_FALSE(httpProxyConfig.httpProxyAuthEnabled);
     ASSERT_STREQ("None", httpProxyConfig.proxyAuthMethod->c_str());
+}
+
+namespace
+{
+    /**
+     * Run Config::CheckTerminalArgs with a single argument and capture what it prints.
+     */
+    bool CheckTerminalArg(const char *arg, std::string &output)
+    {
+        char program[] = "aws-iot-device-client";
+        std::string argCopy = arg;
+        char *argv[] = {program, &argCopy[0], nullptr};
+        testing::internal::CaptureStdout();
+        bool handled = Config::CheckTerminalArgs(2, argv);
+        output = testing::internal::GetCapturedStdout();
+        return handled;
+    }
+} // namespace
+
+TEST(ConfigTerminalArgs, VersionLongAndShortForm)
+{
+    for (const char *flag : {"--version", "-v"})
+    {
+        std::string output;
+        ASSERT_TRUE(CheckTerminalArg(flag, output)) << flag;
+        ASSERT_EQ(std::string(DEVICE_CLIENT_VERSION_FULL) + "\n", output) << flag;
+    }
+}
+
+TEST(ConfigTerminalArgs, VersionIsNotEmpty)
+{
+    // Empty when CMake found no version: neither from git nor from the .version file
+    ASSERT_STRNE("", DEVICE_CLIENT_VERSION_FULL);
+}
+
+TEST(ConfigTerminalArgs, HelpListsShortVersionFlag)
+{
+    std::string output;
+    ASSERT_TRUE(CheckTerminalArg("--help", output));
+    ASSERT_NE(std::string::npos, output.find("-v, --version"));
+}
+
+TEST(ConfigTerminalArgs, OtherArgumentsAreNotTerminal)
+{
+    std::string output;
+    ASSERT_FALSE(CheckTerminalArg("--config-file", output));
+    ASSERT_FALSE(CheckTerminalArg("-vv", output));
 }
