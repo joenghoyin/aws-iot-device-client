@@ -79,9 +79,22 @@ class MockSecureTunnelingFeature : public SecureTunnelingFeature
     MOCK_METHOD(
         std::unique_ptr<SecureTunnelingContext>,
         createContext,
-        (const std::string &accessToken, const std::string &region, const uint16_t &port),
+        (const std::string &accessToken,
+         const std::string &region,
+         const std::string &address,
+         const uint16_t &port),
         (override));
     MOCK_METHOD(std::shared_ptr<AbstractIotSecureTunnelingClient>, createClient, (), (override));
+    MOCK_METHOD(void, StartSshServer, (const ServiceDestination &destination), (override));
+    MOCK_METHOD(void, StartRs485Bridge, (const ServiceDestination &destination), (override));
+
+    // Resolve services with a fixed TIVA link state instead of reading /sys
+    bool ResolveService(const std::string &service, ServiceDestination &destination) override
+    {
+        return GatewayServices::Resolve(service, destination, [this] { return tivaTcpLinkUp; });
+    }
+
+    bool tivaTcpLinkUp{false};
 };
 
 class MockIotSecureTunnelingClient : public AbstractIotSecureTunnelingClient
@@ -153,6 +166,7 @@ TEST_F(TestSecureTunnelingFeature, CreateSSHContextHappy)
      */
     string accessToken = "12345";
     string region = "us-west-2";
+    string address = "10.3.2.1";
     uint16_t port = 22;
     Aws::Crt::Vector<Aws::Crt::String> services;
     services.push_back("SSH");
@@ -162,9 +176,14 @@ TEST_F(TestSecureTunnelingFeature, CreateSSHContextHappy)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(StrEq(accessToken), StrEq(region), Eq(port)))
-        .Times(1)
-        .WillOnce(Return(ByMove(std::move(fakeContext))));
+    {
+        // The SSH server must be started before the tunnel context is created
+        InSequence seq;
+        EXPECT_CALL(*secureTunnelingFeature, StartSshServer(_)).Times(1);
+        EXPECT_CALL(*secureTunnelingFeature, createContext(StrEq(accessToken), StrEq(region), StrEq(address), Eq(port)))
+            .Times(1)
+            .WillOnce(Return(ByMove(std::move(fakeContext))));
+    }
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -182,6 +201,7 @@ TEST_F(TestSecureTunnelingFeature, CreateVNCContextHappy)
      */
     string accessToken = "12345";
     string region = "us-west-2";
+    string address = "127.0.0.1";
     uint16_t port = 5900;
     Aws::Crt::Vector<Aws::Crt::String> services;
     services.push_back("VNC");
@@ -191,7 +211,9 @@ TEST_F(TestSecureTunnelingFeature, CreateVNCContextHappy)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(StrEq(accessToken), StrEq(region), Eq(port)))
+    EXPECT_CALL(*secureTunnelingFeature, StartSshServer(_)).Times(0);
+
+    EXPECT_CALL(*secureTunnelingFeature, createContext(StrEq(accessToken), StrEq(region), StrEq(address), Eq(port)))
         .Times(1)
         .WillOnce(Return(ByMove(std::move(fakeContext))));
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
@@ -210,7 +232,7 @@ TEST_F(TestSecureTunnelingFeature, ResponseNULL)
      * Invokes NotifyResponse handler with null response
      * Expect no creation of SecureTunnelContext
      */
-    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -238,7 +260,7 @@ TEST_F(TestSecureTunnelingFeature, ResponseIoError)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -257,6 +279,7 @@ TEST_F(TestSecureTunnelingFeature, DuplicateResponse)
      */
     string accessToken = "12345";
     string region = "us-west-2";
+    string address = "10.3.2.1";
     uint16_t port = 22;
     Aws::Crt::Vector<Aws::Crt::String> services;
     services.push_back("SSH");
@@ -266,10 +289,12 @@ TEST_F(TestSecureTunnelingFeature, DuplicateResponse)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(StrEq(accessToken), StrEq(region), Eq(port)))
+    EXPECT_CALL(*secureTunnelingFeature, createContext(StrEq(accessToken), StrEq(region), StrEq(address), Eq(port)))
         .Times(1)
         .WillOnce(Return(ByMove(std::move(fakeContext))));
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
+    // The duplicate notification is dropped before the SSH server is started again
+    EXPECT_CALL(*secureTunnelingFeature, StartSshServer(_)).Times(1);
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
         .WillOnce(
@@ -298,7 +323,7 @@ TEST_F(TestSecureTunnelingFeature, MultipleServices)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -326,7 +351,7 @@ TEST_F(TestSecureTunnelingFeature, UnsupportedService)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -353,7 +378,7 @@ TEST_F(TestSecureTunnelingFeature, NoServices)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -381,7 +406,7 @@ TEST_F(TestSecureTunnelingFeature, SourceMode)
     response->ClientAccessToken = accessToken.c_str();
     response->Region = region.c_str();
 
-    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
     EXPECT_CALL(*secureTunnelingFeature, createClient()).Times(1).WillOnce(Return(mockClient));
     EXPECT_CALL(*mockClient, SubscribeToTunnelsNotify(ThingNameEq(thingName), AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
         .Times(1)
@@ -390,4 +415,127 @@ TEST_F(TestSecureTunnelingFeature, SourceMode)
     secureTunnelingFeature->init(manager, notifier, config);
     secureTunnelingFeature->start();
     secureTunnelingFeature->stop();
+}
+
+
+/**
+ * Delivers a single destination-mode notification for the given service through the mocked client.
+ */
+static void DeliverNotification(
+    const string &service,
+    MockSecureTunnelingFeature &feature,
+    MockIotSecureTunnelingClient &client,
+    shared_ptr<MockIotSecureTunnelingClient> clientPtr,
+    shared_ptr<SharedCrtResourceManager> manager,
+    shared_ptr<MockNotifier> notifier,
+    SecureTunnelingNotifyResponse &response,
+    const PlainConfig &config)
+{
+    Aws::Crt::Vector<Aws::Crt::String> services;
+    services.push_back(service.c_str());
+    response.ClientMode = "destination";
+    response.Services = services;
+    response.ClientAccessToken = "12345";
+    response.Region = "us-east-2";
+
+    EXPECT_CALL(feature, createClient()).Times(1).WillOnce(Return(clientPtr));
+    EXPECT_CALL(client, SubscribeToTunnelsNotify(_, AWS_MQTT_QOS_AT_LEAST_ONCE, _, _))
+        .Times(1)
+        .WillOnce(DoAll(InvokeArgument<2>(&response, 0), InvokeArgument<3>(0)));
+    EXPECT_CALL(*notifier, onEvent(_, _)).Times(2);
+    feature.init(manager, notifier, config);
+    feature.start();
+    feature.stop();
+}
+
+TEST_F(TestSecureTunnelingFeature, CreateGWContextHappy)
+{
+    /**
+     * GW goes to the gateway web UI on 10.3.2.1:8080 and needs no local server started
+     */
+    EXPECT_CALL(*secureTunnelingFeature, StartSshServer(_)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, StartRs485Bridge(_)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, StrEq("10.3.2.1"), Eq(8080)))
+        .Times(1)
+        .WillOnce(Return(ByMove(std::move(fakeContext))));
+    DeliverNotification(
+        "GW", *secureTunnelingFeature, *mockClient, mockClient, manager, notifier, *response, config);
+}
+
+TEST_F(TestSecureTunnelingFeature, CreateTivaTcpContextWhenLinkUp)
+{
+    /**
+     * With the TIVA Ethernet link up, TIVA goes straight to 169.254.0.5:502
+     */
+    secureTunnelingFeature->tivaTcpLinkUp = true;
+    EXPECT_CALL(*secureTunnelingFeature, StartRs485Bridge(_)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, StrEq("169.254.0.5"), Eq(502)))
+        .Times(1)
+        .WillOnce(Return(ByMove(std::move(fakeContext))));
+    DeliverNotification(
+        "TIVA", *secureTunnelingFeature, *mockClient, mockClient, manager, notifier, *response, config);
+}
+
+TEST_F(TestSecureTunnelingFeature, CreateTivaRs485ContextWhenLinkDown)
+{
+    /**
+     * Without the Ethernet link, the RS485 bridge is started on 10.3.2.1:502 before the context is created
+     */
+    secureTunnelingFeature->tivaTcpLinkUp = false;
+    {
+        InSequence seq;
+        EXPECT_CALL(
+            *secureTunnelingFeature,
+            StartRs485Bridge(AllOf(
+                Field(&ServiceDestination::address, StrEq("10.3.2.1")), Field(&ServiceDestination::port, Eq(502)))))
+            .Times(1);
+        EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, StrEq("10.3.2.1"), Eq(502)))
+            .Times(1)
+            .WillOnce(Return(ByMove(std::move(fakeContext))));
+    }
+    DeliverNotification(
+        "TIVA", *secureTunnelingFeature, *mockClient, mockClient, manager, notifier, *response, config);
+}
+
+TEST_F(TestSecureTunnelingFeature, CreateInterlakeContext)
+{
+    /**
+     * TIVA_<n> goes to Interlake node n at 169.254.0.(6 + n):502
+     */
+    EXPECT_CALL(*secureTunnelingFeature, StartRs485Bridge(_)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, StrEq("169.254.0.9"), Eq(502)))
+        .Times(1)
+        .WillOnce(Return(ByMove(std::move(fakeContext))));
+    DeliverNotification(
+        "TIVA_3", *secureTunnelingFeature, *mockClient, mockClient, manager, notifier, *response, config);
+}
+
+TEST_F(TestSecureTunnelingFeature, InterlakeIndexOutOfRange)
+{
+    /**
+     * Only TIVA_0 to TIVA_9 exist; TIVA_10 is rejected
+     */
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, _, _)).Times(0);
+    DeliverNotification(
+        "TIVA_10", *secureTunnelingFeature, *mockClient, mockClient, manager, notifier, *response, config);
+}
+
+TEST_F(TestSecureTunnelingFeature, CreateExplicitTivaAddressContext)
+{
+    /**
+     * TIVA_<ip>:<port> goes straight to that TIVA, without the RS485 bridge
+     */
+    EXPECT_CALL(*secureTunnelingFeature, StartRs485Bridge(_)).Times(0);
+    EXPECT_CALL(*secureTunnelingFeature, createContext(_, _, StrEq("169.254.0.106"), Eq(502)))
+        .Times(1)
+        .WillOnce(Return(ByMove(std::move(fakeContext))));
+    DeliverNotification(
+        "TIVA_169-254-0-106:502",
+        *secureTunnelingFeature,
+        *mockClient,
+        mockClient,
+        manager,
+        notifier,
+        *response,
+        config);
 }

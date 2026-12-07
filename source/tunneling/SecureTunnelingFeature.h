@@ -7,6 +7,7 @@
 #include "../ClientBaseNotifier.h"
 #include "../Feature.h"
 #include "../SharedCrtResourceManager.h"
+#include "GatewayServices.h"
 #include "IotSecureTunnelingClientWrapper.h"
 #include "SecureTunnelingContext.h"
 #include "aws/crt/http/HttpProxyStrategy.h"
@@ -59,12 +60,20 @@ namespace Aws
                     int stop() override;
 
                     /**
-                     * \brief Returns the port number of the given service
+                     * \brief Returns the destination port of the given service (see GatewayServices)
                      *
                      * @param service the name of the service
-                     * @return the port number
+                     * @return the port number, or 0 if the service is not supported
                      */
                     static uint16_t GetPortFromService(const std::string &service);
+
+                    /**
+                     * \brief Returns the destination IPv4 address of the given service (see GatewayServices)
+                     *
+                     * @param service the name of the service
+                     * @return the address, or an empty string if the service is not supported
+                     */
+                    static std::string GetAddressFromService(const std::string &service);
 
                     /**
                      * \brief Check if the given port is within the valid range
@@ -73,6 +82,11 @@ namespace Aws
                      * @return True if the port is within the valid range. False otherwise.
                      */
                     static bool IsValidPort(int port);
+
+                    /**
+                     * \brief Check that the given string is a dotted-decimal IPv4 address
+                     */
+                    static bool IsValidAddress(const std::string &address);
 
                   private:
                     /**
@@ -128,7 +142,38 @@ namespace Aws
                     virtual std::unique_ptr<SecureTunnelingContext> createContext(
                         const std::string &accessToken,
                         const std::string &region,
+                        const std::string &address,
                         const uint16_t &port);
+
+                    /**
+                     * \brief Look up where traffic for a service goes. Virtual so tests can control the TIVA link
+                     * state.
+                     */
+                    virtual bool ResolveService(const std::string &service, ServiceDestination &destination);
+
+                    /**
+                     * \brief Make sure dropbear is listening before an SSH tunnel is opened.
+                     *
+                     * The gateway does not run dropbear by default (and a watchdog stops it after 15 minutes), so
+                     * when nothing is listening on the destination this runs the dropbear init script and waits
+                     * briefly for the port to open. Failures are logged and the tunnel is still opened.
+                     * Virtual so that tests can replace it.
+                     */
+                    virtual void StartSshServer(const ServiceDestination &destination);
+
+                    /**
+                     * \brief Bridge the destination TCP port to the TIVA RS485 serial port with socat.
+                     *
+                     * Configures the serial port with stty and starts socat in the background unless something is
+                     * already listening. socat keeps running after the tunnel closes, as on earlier Eguana builds.
+                     * Virtual so that tests can replace it.
+                     */
+                    virtual void StartRs485Bridge(const ServiceDestination &destination);
+
+                    /**
+                     * \brief Wait for a local server to accept connections and log the outcome
+                     */
+                    static void WaitForLocalServer(const char *name, const ServiceDestination &destination);
 
                     /**
                      * \brief Callback when a secure tunnel is shutdown
@@ -154,9 +199,24 @@ namespace Aws
                     static constexpr char DEFAULT_PROXY_ENDPOINT_HOST_FORMAT[] = "data.tunneling.iot.%s.amazonaws.com";
 
                     /**
-                     * \brief A map for converting supported services to their port numbers
+                     * \brief Init script used to start the local SSH server when an SSH tunnel is requested
                      */
-                    static std::map<std::string, uint16_t> mServiceToPortMap;
+                    static constexpr char SSH_SERVER_INIT_SCRIPT[] = "/etc/init.d/dropbear";
+
+                    /**
+                     * \brief How long to wait for a start command to finish (dropbear may generate host keys)
+                     */
+                    static constexpr int LOCAL_SERVER_START_TIMEOUT_MS = 30000;
+
+                    /**
+                     * \brief How long to wait for a local server to accept connections after it was started
+                     */
+                    static constexpr int LOCAL_SERVER_LISTEN_TIMEOUT_MS = 5000;
+
+                    /**
+                     * \brief How long to wait for stty to configure the RS485 port
+                     */
+                    static constexpr int RS485_CONFIGURE_TIMEOUT_MS = 5000;
 
                     /**
                      * \brief The resource manager used to manage CRT resources

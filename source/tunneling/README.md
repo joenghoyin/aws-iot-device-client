@@ -5,6 +5,7 @@
     + [Secure Tunneling Feature Configuration Options](#secure-tunneling-feature-configuration-options)
       - [Configuring the Secure Tunneling feature via the command line](#configuring-the-secure-tunneling-feature-via-the-command-line)
       - [Configuring the Secure Tunneling feature via the JSON configuration file](#configuring-the-secure-tunneling-feature-via-the-json-configuration-file)
+    + [Supported services (Eguana i.MX6UL gateway)](#supported-services-eguana-imx6ul-gateway)
     + [Example steps to use the Secure Tunneling feature](#example-steps-to-use-the-secure-tunneling-feature)
     + [Policy Permissions](#policy-permissions)
     + [Limitation](#limitation)
@@ -37,6 +38,32 @@ $ ./aws-iot-device-client --enable-tunneling [true|false]
   ...
 }
 ```
+
+### Supported services (Eguana i.MX6UL gateway)
+
+The service ID in the tunnel's destination config decides where the Device Client forwards traffic
+(see `GatewayServices.h`). Some services need a local server, which the Device Client starts before the
+tunnel opens if nothing is listening yet.
+
+| Service | Destination | Started on demand |
+|---|---|---|
+| `SSH` | `10.3.2.1:22` | dropbear, via `/etc/init.d/dropbear start` |
+| `GW` | `10.3.2.1:8080` (gateway web UI) | — |
+| `TIVA` | `169.254.0.5:502` when `eth3` is up | — |
+| `TIVA` | `10.3.2.1:502` when `eth3` is down | `stty` on `/dev/ttys/rs485_1`, then a `socat` TCP-to-RS485 bridge bound to 10.3.2.1 |
+| `TIVA_0` … `TIVA_9` | `169.254.0.6` … `169.254.0.15`, port 502 (Interlake nodes; `TIVA_0` is the master) | — |
+| `TIVA_<ip>[:<port>]` | that TIVA, e.g. `TIVA_169-254-0-106:502` → `169.254.0.106:502`; port defaults to 502 | — |
+| `VNC` | `127.0.0.1:5900` | — |
+
+For `TIVA_<ip>`, the address must be in `169.254.0.5` … `169.254.0.254`. AWS only allows `[a-zA-Z0-9:_-]`
+in service IDs, so separate the octets with `-` when opening a tunnel. The dotted form
+(`TIVA_169.254.0.106:502`) is also understood, but AWS rejects it in the tunnel's destination config.
+
+The gateway watchdog stops dropbear after 15 minutes; the next SSH tunnel starts it again. The `socat`
+bridge keeps running after the tunnel closes.
+
+The Device Client also writes the system uptime to `/var/run/watchdog.aws-iot-device-client` every minute
+(`WatchdogHeartbeat.h`). The gateway's watchdog reboots the board if that value is more than 30 minutes old.
 
 ### Example steps to use the Secure Tunneling feature
 Here is a sample workflow to access a remote device using the Secure Tunneling feature.

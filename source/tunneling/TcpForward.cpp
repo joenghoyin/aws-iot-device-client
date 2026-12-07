@@ -17,12 +17,14 @@ namespace Aws
             namespace SecureTunneling
             {
                 constexpr char TcpForward::TAG[];
+                constexpr char TcpForward::DEFAULT_ADDRESS[];
 
                 TcpForward::TcpForward(
                     std::shared_ptr<SharedCrtResourceManager> sharedCrtResourceManager,
                     uint16_t port,
-                    const OnTcpForwardDataReceive &onTcpForwardDataReceive)
-                    : mSharedCrtResourceManager(sharedCrtResourceManager), mPort(port),
+                    const OnTcpForwardDataReceive &onTcpForwardDataReceive,
+                    const std::string &address)
+                    : mSharedCrtResourceManager(sharedCrtResourceManager), mPort(port), mAddress(address),
                       mOnTcpForwardDataReceive(onTcpForwardDataReceive)
                 {
                     AWS_ZERO_STRUCT(mSocket);
@@ -52,8 +54,8 @@ namespace Aws
                 int TcpForward::Connect()
                 {
                     aws_socket_endpoint endpoint{};
-                    string localhost = "127.0.0.1";
-                    snprintf(endpoint.address, AWS_ADDRESS_MAX_LEN, "%s", localhost.c_str());
+                    LOGM_DEBUG(TAG, "Connecting TcpForward to %s:%u", mAddress.c_str(), mPort);
+                    snprintf(endpoint.address, AWS_ADDRESS_MAX_LEN, "%s", mAddress.c_str());
                     endpoint.port = mPort;
 
                     aws_event_loop *eventLoop = aws_event_loop_group_get_next_loop(

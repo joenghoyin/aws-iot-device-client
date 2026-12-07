@@ -3,14 +3,15 @@
 
 #include "SecureTunnelingFeature.h"
 #include "../logging/LoggerFactory.h"
+#include "../util/ProcessUtils.h"
 #include "SecureTunnelingContext.h"
 #include "TcpForward.h"
 #include <aws/crt/mqtt/MqttClient.h>
 #include <aws/iotsecuretunneling/SubscribeToTunnelsNotifyRequest.h>
 #include <csignal>
-#include <map>
 #include <memory>
 #include <thread>
+#include <unistd.h>
 
 using namespace std;
 using namespace Aws::Iotsecuretunneling;
@@ -28,7 +29,10 @@ namespace Aws
                 constexpr char SecureTunnelingFeature::TAG[];
                 constexpr char SecureTunnelingFeature::NAME[];
                 constexpr char SecureTunnelingFeature::DEFAULT_PROXY_ENDPOINT_HOST_FORMAT[];
-                std::map<std::string, uint16_t> SecureTunnelingFeature::mServiceToPortMap;
+                constexpr char SecureTunnelingFeature::SSH_SERVER_INIT_SCRIPT[];
+                constexpr int SecureTunnelingFeature::LOCAL_SERVER_START_TIMEOUT_MS;
+                constexpr int SecureTunnelingFeature::LOCAL_SERVER_LISTEN_TIMEOUT_MS;
+                constexpr int SecureTunnelingFeature::RS485_CONFIGURE_TIMEOUT_MS;
 
                 SecureTunnelingFeature::SecureTunnelingFeature() = default;
 
@@ -77,25 +81,34 @@ namespace Aws
 
                 uint16_t SecureTunnelingFeature::GetPortFromService(const std::string &service)
                 {
-                    if (mServiceToPortMap.empty())
-                    {
-                        mServiceToPortMap["SSH"] = 22;
-                        mServiceToPortMap["VNC"] = 5900;
-                    }
-
-                    auto result = mServiceToPortMap.find(service);
-                    if (result == mServiceToPortMap.end())
+                    ServiceDestination destination;
+                    if (!GatewayServices::Resolve(service, destination))
                     {
                         LOGM_ERROR(TAG, "Requested unsupported service. service=%s", service.c_str());
-                        return 0; // TODO: Consider throw
+                        return 0;
                     }
+                    return destination.port;
+                }
 
-                    return result->second;
+                std::string SecureTunnelingFeature::GetAddressFromService(const std::string &service)
+                {
+                    ServiceDestination destination;
+                    if (!GatewayServices::Resolve(service, destination))
+                    {
+                        LOGM_ERROR(TAG, "Requested unsupported service. service=%s", service.c_str());
+                        return "";
+                    }
+                    return destination.address;
                 }
 
                 bool SecureTunnelingFeature::IsValidPort(int port)
                 {
                     return 1 <= port && port <= 65535;
+                }
+
+                bool SecureTunnelingFeature::IsValidAddress(const std::string &address)
+                {
+                    return GatewayServices::IsValidAddress(address);
                 }
 
                 void SecureTunnelingFeature::LoadFromConfig(const PlainConfig &config)
@@ -142,6 +155,8 @@ namespace Aws
                         auto context = createContext(
                             *config.tunneling.destinationAccessToken,
                             *config.tunneling.region,
+                            config.tunneling.address.has_value() ? config.tunneling.address.value()
+                                                                 : TcpForward::DEFAULT_ADDRESS,
                             static_cast<uint16_t>(config.tunneling.port.value()));
                         mContexts.push_back(std::move(context));
                     }
@@ -235,16 +250,34 @@ namespace Aws
                     string region = response->Region->c_str();
 
                     string service = response->Services->at(0).c_str();
-                    uint16_t port = GetPortFromService(service);
-                    if (!IsValidPort(port))
+                    ServiceDestination destination;
+                    if (!ResolveService(service, destination))
                     {
                         LOGM_ERROR(TAG, "Requested service is not supported: %s", service.c_str());
                         return;
                     }
 
-                    LOGM_DEBUG(TAG, "Region=%s, Service=%s", region.c_str(), service.c_str());
+                    LOGM_DEBUG(
+                        TAG,
+                        "Region=%s, Service=%s, Destination=%s:%u",
+                        region.c_str(),
+                        service.c_str(),
+                        destination.address.c_str(),
+                        destination.port);
 
-                    auto context = createContext(accessToken, region, port);
+                    switch (destination.localServer)
+                    {
+                        case LocalServer::DROPBEAR:
+                            StartSshServer(destination);
+                            break;
+                        case LocalServer::RS485_BRIDGE:
+                            StartRs485Bridge(destination);
+                            break;
+                        case LocalServer::NONE:
+                            break;
+                    }
+
+                    auto context = createContext(accessToken, region, destination.address, destination.port);
 
                     if (context->ConnectToSecureTunnel())
                     {
@@ -288,6 +321,7 @@ namespace Aws
                 std::unique_ptr<SecureTunnelingContext> SecureTunnelingFeature::createContext(
                     const std::string &accessToken,
                     const std::string &region,
+                    const std::string &address,
                     const uint16_t &port)
                 {
                     return std::unique_ptr<SecureTunnelingContext>(new SecureTunnelingContext(
@@ -297,13 +331,109 @@ namespace Aws
                         accessToken,
                         GetEndpoint(region),
                         port,
-                        bind(&SecureTunnelingFeature::OnConnectionShutdown, this, placeholders::_1)));
+                        bind(&SecureTunnelingFeature::OnConnectionShutdown, this, placeholders::_1),
+                        address));
                 }
 
                 std::shared_ptr<AbstractIotSecureTunnelingClient> SecureTunnelingFeature::createClient()
                 {
                     return std::make_shared<IotSecureTunnelingClientWrapper>(
                         mSharedCrtResourceManager->getConnection());
+                }
+
+                bool SecureTunnelingFeature::ResolveService(const std::string &service, ServiceDestination &destination)
+                {
+                    return GatewayServices::Resolve(service, destination);
+                }
+
+                void SecureTunnelingFeature::StartSshServer(const ServiceDestination &destination)
+                {
+                    if (ProcessUtils::IsTcpPortOpen(destination.address, destination.port))
+                    {
+                        LOGM_DEBUG(
+                            TAG,
+                            "SSH server already listening on %s:%u",
+                            destination.address.c_str(),
+                            destination.port);
+                        return;
+                    }
+                    if (access(SSH_SERVER_INIT_SCRIPT, R_OK) != 0)
+                    {
+                        LOGM_WARN(
+                            TAG,
+                            "Nothing listening on %s:%u and %s not found; not starting an SSH server",
+                            destination.address.c_str(),
+                            destination.port,
+                            SSH_SERVER_INIT_SCRIPT);
+                        return;
+                    }
+
+                    LOGM_INFO(TAG, "SSH tunnel requested; starting SSH server with %s start", SSH_SERVER_INIT_SCRIPT);
+                    // The first start can take a while: the init script generates the host key if it is missing.
+                    int exitCode = ProcessUtils::RunCommand(
+                        {"/bin/sh", SSH_SERVER_INIT_SCRIPT, "start"}, LOCAL_SERVER_START_TIMEOUT_MS);
+                    if (exitCode != 0)
+                    {
+                        LOGM_WARN(TAG, "%s start exited with %d", SSH_SERVER_INIT_SCRIPT, exitCode);
+                    }
+                    WaitForLocalServer("SSH server", destination);
+                }
+
+                void SecureTunnelingFeature::StartRs485Bridge(const ServiceDestination &destination)
+                {
+                    if (ProcessUtils::IsTcpPortOpen(destination.address, destination.port))
+                    {
+                        LOGM_DEBUG(
+                            TAG,
+                            "RS485 bridge already listening on %s:%u",
+                            destination.address.c_str(),
+                            destination.port);
+                        return;
+                    }
+
+                    const string device = GatewayServices::TIVA_RS485_DEVICE;
+                    LOGM_INFO(
+                        TAG,
+                        "TIVA tunnel requested over RS485; bridging %s:%u to %s",
+                        destination.address.c_str(),
+                        destination.port,
+                        device.c_str());
+
+                    int exitCode = ProcessUtils::RunCommand(
+                        {"stty", "-F", device, "115200", "cs8", "-cstopb", "-parenb", "-crtscts"},
+                        RS485_CONFIGURE_TIMEOUT_MS);
+                    if (exitCode != 0)
+                    {
+                        LOGM_WARN(TAG, "Configuring %s with stty failed (exit code %d)", device.c_str(), exitCode);
+                    }
+
+                    // Listen on the gateway address only, so the Modbus port is not opened on external interfaces.
+                    const string listen = "TCP-LISTEN:" + to_string(destination.port) + ",bind=" + destination.address +
+                                          ",reuseaddr,fork";
+                    const string serial = "FILE:" + device + ",nonblock,raw,echo=0";
+                    if (!ProcessUtils::SpawnDetached({"socat", listen, serial}))
+                    {
+                        LOGM_ERROR(TAG, "Failed to start socat for %s", device.c_str());
+                        return;
+                    }
+                    WaitForLocalServer("RS485 bridge", destination);
+                }
+
+                void SecureTunnelingFeature::WaitForLocalServer(const char *name, const ServiceDestination &destination)
+                {
+                    if (ProcessUtils::WaitForTcpPort(
+                            destination.address, destination.port, LOCAL_SERVER_LISTEN_TIMEOUT_MS))
+                    {
+                        LOGM_INFO(
+                            TAG, "%s is listening on %s:%u", name, destination.address.c_str(), destination.port);
+                        return;
+                    }
+                    LOGM_ERROR(
+                        TAG,
+                        "%s is still not listening on %s:%u; opening the tunnel anyway",
+                        name,
+                        destination.address.c_str(),
+                        destination.port);
                 }
 
                 void SecureTunnelingFeature::OnConnectionShutdown(SecureTunnelingContext *contextToRemove)

@@ -40,10 +40,11 @@ namespace Aws
                     const string &accessToken,
                     const string &endpoint,
                     const int port,
-                    const OnConnectionShutdownFn &onConnectionShutdown)
+                    const OnConnectionShutdownFn &onConnectionShutdown,
+                    const string &address)
                     : mSharedCrtResourceManager(manager), mProxyOptions(proxyOptions),
                       mRootCa(rootCa.has_value() ? rootCa.value() : ""), mAccessToken(accessToken), mEndpoint(endpoint),
-                      mPort(port), mOnConnectionShutdown(onConnectionShutdown)
+                      mPort(port), mAddress(address), mOnConnectionShutdown(onConnectionShutdown)
                 {
                 }
 
@@ -291,7 +292,8 @@ namespace Aws
                     return std::make_shared<TcpForward>(
                         mSharedCrtResourceManager,
                         mPort,
-                        bind(&SecureTunnelingContext::OnTcpForwardDataReceive, this, placeholders::_1));
+                        bind(&SecureTunnelingContext::OnTcpForwardDataReceive, this, placeholders::_1),
+                        mAddress);
                 }
             } // namespace SecureTunneling
         } // namespace DeviceClient

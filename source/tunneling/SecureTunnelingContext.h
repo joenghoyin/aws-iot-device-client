@@ -54,7 +54,8 @@ namespace Aws
                         const std::string &accessToken,
                         const std::string &endpoint,
                         const int port,
-                        const OnConnectionShutdownFn &onConnectionShutdown);
+                        const OnConnectionShutdownFn &onConnectionShutdown,
+                        const std::string &address = TcpForward::DEFAULT_ADDRESS);
 
                     /**
                      * \brief Constructor
@@ -211,6 +212,11 @@ namespace Aws
                      * \brief The local TCP port to connect to
                      */
                     uint16_t mPort{22};
+
+                    /**
+                     * \brief The IPv4 address the local service listens on
+                     */
+                    std::string mAddress{TcpForward::DEFAULT_ADDRESS};
 
                     /**
                      * \brief Callback when the secure tunnel is shutdown

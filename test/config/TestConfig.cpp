@@ -751,6 +751,7 @@ TEST_F(ConfigTestFixture, SecureTunnelingCli)
 #if !defined(EXCLUDE_ST)
     // Do not test against ST GetPortFromService if ST code is excluded
     ASSERT_EQ(22, config.tunneling.port.value());
+    ASSERT_STREQ("10.3.2.1", config.tunneling.address->c_str());
 #endif
     ASSERT_FALSE(config.tunneling.subscribeNotification);
 }

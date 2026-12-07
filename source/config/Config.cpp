@@ -890,8 +890,10 @@ bool PlainConfig::Tunneling::LoadFromCliArgs(const CliArgs &cliArgs)
     {
 #if !defined(EXCLUDE_ST)
         auto service = cliArgs.at(PlainConfig::Tunneling::CLI_TUNNELING_SERVICE);
+        address = SecureTunnelingFeature::GetAddressFromService(service);
         port = SecureTunnelingFeature::GetPortFromService(service);
 #else
+        address = "";
         port = 0;
 #endif
     }
@@ -941,6 +943,13 @@ bool PlainConfig::Tunneling::Validate() const
         LOGM_ERROR(Config::TAG, "*** %s: port is missing or invalid ***", DeviceClient::DC_FATAL_ERROR);
         return false;
     }
+#if !defined(EXCLUDE_ST)
+    if (address.has_value() && !SecureTunnelingFeature::IsValidAddress(address.value()))
+    {
+        LOGM_ERROR(Config::TAG, "*** %s: address is invalid ***", DeviceClient::DC_FATAL_ERROR);
+        return false;
+    }
+#endif
 
     return true;
 }

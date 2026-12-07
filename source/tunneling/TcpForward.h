@@ -33,11 +33,18 @@ namespace Aws
                      * @param port the local TCP port to connect to
                      * @param onTcpForwardDataReceive callback when there is data received from the
                      * local TCP port
+                     * @param address the IPv4 address the local service listens on
                      */
                     TcpForward(
                         std::shared_ptr<SharedCrtResourceManager> sharedCrtResourceManager,
                         uint16_t port,
-                        const OnTcpForwardDataReceive &onTcpForwardDataReceive);
+                        const OnTcpForwardDataReceive &onTcpForwardDataReceive,
+                        const std::string &address = DEFAULT_ADDRESS);
+
+                    /**
+                     * \brief Address used when none is given
+                     */
+                    static constexpr char DEFAULT_ADDRESS[] = "127.0.0.1";
 
                     /**
                      * \brief Constructor with no callback
@@ -131,6 +138,11 @@ namespace Aws
                      * \brief The local TCP port to connect to
                      */
                     uint16_t mPort;
+
+                    /**
+                     * \brief The IPv4 address the local service listens on
+                     */
+                    std::string mAddress{DEFAULT_ADDRESS};
 
                     /**
                      * \brief Callback when data is received from the local TCP port
