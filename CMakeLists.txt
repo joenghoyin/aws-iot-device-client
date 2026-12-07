@@ -175,6 +175,33 @@ if (BUILD_SDK)
     execute_process(COMMAND ${CMAKE_COMMAND} --build .
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/aws-iot-device-sdk-cpp-v2-download)
 
+    # Local fixes to the downloaded SDK, applied once per source tree. See patches/README.md.
+    # Each entry is <patch file>|<directory inside the SDK source tree it applies to>.
+    set(AWS_SDK_PATCHES
+            "aws-c-iot-large-stream-id.patch|crt/aws-c-iot")
+    foreach (entry ${AWS_SDK_PATCHES})
+        string(REPLACE "|" ";" entry_parts "${entry}")
+        list(GET entry_parts 0 patch_file)
+        list(GET entry_parts 1 patch_dir)
+        set(patch_path ${CMAKE_SOURCE_DIR}/patches/${patch_file})
+        set(patch_target ${CMAKE_BINARY_DIR}/aws-iot-device-sdk-cpp-v2-src/${patch_dir})
+        execute_process(COMMAND git apply --reverse --check ${patch_path}
+                WORKING_DIRECTORY ${patch_target}
+                RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
+        if (already_applied EQUAL 0)
+            message(STATUS "SDK patch already applied: ${patch_file}")
+        else ()
+            execute_process(COMMAND git apply ${patch_path}
+                    WORKING_DIRECTORY ${patch_target}
+                    RESULT_VARIABLE patch_result)
+            if (NOT patch_result EQUAL 0)
+                message(FATAL_ERROR "Could not apply ${patch_file} to ${patch_target}. "
+                        "If the SDK version changed, check whether the fix is still needed and update the patch.")
+            endif ()
+            message(STATUS "Applied SDK patch: ${patch_file}")
+        endif ()
+    endforeach ()
+
     # Add aws-iot-device-sdk-cpp-v2 directly to the build
     add_subdirectory(${CMAKE_BINARY_DIR}/aws-iot-device-sdk-cpp-v2-src
             ${CMAKE_BINARY_DIR}/aws-iot-device-sdk-cpp-v2-build)

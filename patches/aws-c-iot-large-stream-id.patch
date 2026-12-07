@@ -1,0 +1,32 @@
+diff --git a/source/serializer.c b/source/serializer.c
+index 9481bd3..5fb3c53 100644
+--- a/source/serializer.c
++++ b/source/serializer.c
+@@ -120,18 +120,22 @@ static int s_iot_st_encode_service_ids(const struct aws_byte_cursor *service_id,
+ }
+ 
+ static int s_iot_st_get_varint_size(size_t value, size_t *encode_size) {
+-    if (value > AWS_IOT_ST_MAXIMUM_VARINT) {
+-        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+-    }
+-
++    /*
++     * Callers pass 32-bit values (stream ids, connection ids, lengths). A uint32 takes up to 5 varint bytes, and
++     * s_iot_st_encode_varint_uint32_t writes all 5. Stream ids above AWS_IOT_ST_MAXIMUM_VARINT (2^28 - 1) are valid:
++     * the source chooses them, and some sources (such as iot-tunnel-proxy) start from a random value up to 2^30.
++     * Rejecting them made every outgoing DATA message on such a stream fail with AWS_ERROR_INVALID_ARGUMENT.
++     */
+     if (value < AWS_IOT_ST_MAXIMUM_1_BYTE_VARINT_VALUE) {
+         *encode_size = 1;
+     } else if (value < AWS_IOT_ST_MAXIMUM_2_BYTE_VARINT_VALUE) {
+         *encode_size = 2;
+     } else if (value < AWS_IOT_ST_MAXIMUM_3_BYTE_VARINT_VALUE) {
+         *encode_size = 3;
+-    } else {
++    } else if (value <= AWS_IOT_ST_MAXIMUM_VARINT) {
+         *encode_size = 4;
++    } else {
++        *encode_size = 5;
+     }
+ 
+     return AWS_OP_SUCCESS;
