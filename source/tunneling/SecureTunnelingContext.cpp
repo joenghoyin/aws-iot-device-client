@@ -112,7 +112,12 @@ namespace Aws
                         bind(&SecureTunnelingContext::OnConnectionShutdown, this),
                         bind(&SecureTunnelingContext::OnSendDataComplete, this, placeholders::_1),
                         bind(&SecureTunnelingContext::OnDataReceive, this, placeholders::_1),
-                        bind(&SecureTunnelingContext::OnStreamStart, this),
+                        [this](
+                            Aws::Iotsecuretunneling::SecureTunnel *,
+                            int errorCode,
+                            const Aws::Iotsecuretunneling::StreamStartedEventData &eventData) {
+                            OnStreamStarted(errorCode, eventData);
+                        },
                         bind(&SecureTunnelingContext::OnStreamReset, this),
                         bind(&SecureTunnelingContext::OnSessionReset, this));
 
@@ -170,6 +175,39 @@ namespace Aws
                     mTcpForward->SendData(aws_byte_cursor_from_buf(&data));
                 }
 
+                void SecureTunnelingContext::OnStreamStarted(
+                    int errorCode,
+                    const Aws::Iotsecuretunneling::StreamStartedEventData &eventData)
+                {
+                    if (errorCode)
+                    {
+                        LOGM_ERROR(TAG, "SecureTunnelingContext::OnStreamStarted errorCode=%d", errorCode);
+                        return;
+                    }
+                    string serviceId;
+                    uint32_t connectionId = 0;
+                    if (eventData.streamStartedData)
+                    {
+                        const auto &id = eventData.streamStartedData->getServiceId();
+                        if (id.has_value())
+                        {
+                            serviceId.assign(reinterpret_cast<const char *>(id->ptr), id->len);
+                        }
+                        connectionId = eventData.streamStartedData->getConnectionId();
+                    }
+                    {
+                        lock_guard<mutex> lock(mStreamMutex);
+                        mStreamServiceId = serviceId;
+                        mStreamConnectionId = connectionId;
+                    }
+                    LOGM_DEBUG(
+                        TAG,
+                        "Stream started: service_id='%s' connection_id=%u",
+                        serviceId.c_str(),
+                        connectionId);
+                    OnStreamStart();
+                }
+
                 void SecureTunnelingContext::OnStreamStart()
                 {
                     LOG_DEBUG(TAG, "SecureTunnelingContext::OnStreamStart");
@@ -179,12 +217,22 @@ namespace Aws
                 void SecureTunnelingContext::OnStreamReset()
                 {
                     LOG_DEBUG(TAG, "SecureTunnelingContext::OnStreamReset");
+                    {
+                        lock_guard<mutex> lock(mStreamMutex);
+                        mStreamServiceId.clear();
+                        mStreamConnectionId = 0;
+                    }
                     DisconnectFromTcpForward();
                 }
 
                 void SecureTunnelingContext::OnSessionReset()
                 {
                     LOG_DEBUG(TAG, "SecureTunnelingContext::OnSessionReset");
+                    {
+                        lock_guard<mutex> lock(mStreamMutex);
+                        mStreamServiceId.clear();
+                        mStreamConnectionId = 0;
+                    }
                     DisconnectFromTcpForward();
                 }
 
@@ -198,6 +246,13 @@ namespace Aws
                     }
 
                     LOGM_DEBUG(TAG, "SecureTunnelingContext::OnTcpForwardDataReceive data.len=%zu", data.len);
+                    string serviceId;
+                    uint32_t connectionId = 0;
+                    {
+                        lock_guard<mutex> lock(mStreamMutex);
+                        serviceId = mStreamServiceId;
+                        connectionId = mStreamConnectionId;
+                    }
                     const size_t MAX_CHUNK_SIZE = 32768;
                     size_t offset = 0;
                     size_t total_sent = 0;
@@ -206,7 +261,7 @@ namespace Aws
                     {
                         size_t chunk_size = std::min(MAX_CHUNK_SIZE, data.len - offset);
                         Aws::Crt::ByteCursor chunk = aws_byte_cursor_from_array(data.buffer + offset, chunk_size);
-                        int result = mSecureTunnel->SendData(chunk);
+                        int result = mSecureTunnel->SendData(serviceId, connectionId, chunk);
                         if (result != AWS_OP_SUCCESS)
                         {
                             LOGM_ERROR(
@@ -243,7 +298,7 @@ namespace Aws
                     const Aws::Iotsecuretunneling::OnConnectionShutdown &onConnectionShutdown,
                     const Aws::Iotsecuretunneling::OnSendDataComplete &onSendDataComplete,
                     const Aws::Iotsecuretunneling::OnDataReceive &onDataReceive,
-                    const Aws::Iotsecuretunneling::OnStreamStart &onStreamStart,
+                    const Aws::Iotsecuretunneling::OnStreamStarted &onStreamStarted,
                     const Aws::Iotsecuretunneling::OnStreamReset &onStreamReset,
                     const Aws::Iotsecuretunneling::OnSessionReset &onSessionReset)
                 {
@@ -263,7 +318,7 @@ namespace Aws
                             nullptr, // TODO: long term fix needed for onConnectionShutdown callback
                             onSendDataComplete,
                             onDataReceive,
-                            onStreamStart,
+                            onStreamStarted,
                             onStreamReset,
                             onSessionReset);
                     }
@@ -281,7 +336,7 @@ namespace Aws
                             nullptr, // TODO: long term fix needed for onConnectionShutdown callback
                             onSendDataComplete,
                             onDataReceive,
-                            onStreamStart,
+                            onStreamStarted,
                             onStreamReset,
                             onSessionReset);
                     }

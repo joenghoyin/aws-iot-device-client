@@ -37,13 +37,16 @@ class MockSecureTunnelingContext : public SecureTunnelingContext
          const Aws::Iotsecuretunneling::OnConnectionShutdown &onConnectionShutdown,
          const Aws::Iotsecuretunneling::OnSendDataComplete &onSendDataComplete,
          const Aws::Iotsecuretunneling::OnDataReceive &onDataReceive,
-         const Aws::Iotsecuretunneling::OnStreamStart &onStreamStart,
+         const Aws::Iotsecuretunneling::OnStreamStarted &onStreamStarted,
          const Aws::Iotsecuretunneling::OnStreamReset &onStreamReset,
          const Aws::Iotsecuretunneling::OnSessionReset &onSessionReset),
         (override));
 
     MOCK_METHOD(std::shared_ptr<TcpForward>, CreateTcpForward, (), (override));
     MOCK_METHOD(void, DisconnectFromTcpForward, (), (override));
+
+    // Let tests feed data as if it came from the local TCP port
+    using SecureTunnelingContext::OnTcpForwardDataReceive;
 };
 
 class MockSecureTunnel : public SecureTunnelWrapper
@@ -53,6 +56,11 @@ class MockSecureTunnel : public SecureTunnelWrapper
     MOCK_METHOD(int, Connect, (), (override));
     MOCK_METHOD(int, Close, (), (override));
     MOCK_METHOD(int, SendData, (const Aws::Crt::ByteCursor &data), (override));
+    MOCK_METHOD(
+        int,
+        SendData,
+        (const std::string &serviceId, uint32_t connectionId, const Aws::Crt::ByteCursor &data),
+        (override));
     bool IsValid() override { return true; }
 };
 
@@ -66,6 +74,26 @@ class MockTcpForward : public TcpForward
     MOCK_METHOD(int, Connect, (), (override));
     MOCK_METHOD(int, SendData, (const Crt::ByteCursor &data), (override));
 };
+
+/**
+ * Builds the event data the SDK passes with a STREAM START. A null serviceId means a V1 stream without one.
+ */
+static StreamStartedEventData StreamStarted(const char *serviceId, uint32_t connectionId)
+{
+    aws_secure_tunnel_message_view view;
+    AWS_ZERO_STRUCT(view);
+    aws_byte_cursor serviceIdCursor = aws_byte_cursor_from_c_str(serviceId != nullptr ? serviceId : "");
+    if (serviceId != nullptr)
+    {
+        view.service_id = &serviceIdCursor;
+    }
+    view.connection_id = connectionId;
+    StreamStartedEventData eventData;
+    eventData.streamStartedData = std::make_shared<StreamStartedData>(view, aws_default_allocator());
+    return eventData;
+}
+
+static SecureTunnel *const NO_TUNNEL = nullptr;
 
 class TestSecureTunnelContext : public testing::Test
 {
@@ -141,7 +169,8 @@ TEST_F(TestSecureTunnelContext, OnStreamStartHappy)
     context = unique_ptr<MockSecureTunnelingContext>(
         new MockSecureTunnelingContext(manager, rootCa, accessToken, endpoint, port, nullptr));
 
-    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _)).WillOnce(DoAll(InvokeArgument<4>(), Return(tunnel)));
+    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _))
+        .WillOnce(DoAll(InvokeArgument<4>(NO_TUNNEL, 0, StreamStarted(nullptr, 0)), Return(tunnel)));
     EXPECT_CALL(*context, CreateTcpForward()).WillOnce(Return(tcpForward));
     EXPECT_CALL(*tcpForward, Connect()).WillOnce(Return(0));
     EXPECT_CALL(*tunnel, Connect()).WillOnce(Return(0));
@@ -159,7 +188,8 @@ TEST_F(TestSecureTunnelContext, OnStreamStartInvalidPortLow)
     context = unique_ptr<MockSecureTunnelingContext>(
         new MockSecureTunnelingContext(manager, rootCa, accessToken, endpoint, 0, nullptr));
 
-    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _)).WillOnce(DoAll(InvokeArgument<4>(), Return(tunnel)));
+    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _))
+        .WillOnce(DoAll(InvokeArgument<4>(NO_TUNNEL, 0, StreamStarted(nullptr, 0)), Return(tunnel)));
     EXPECT_CALL(*context, CreateTcpForward()).Times(0);
     EXPECT_CALL(*tunnel, Connect()).WillOnce(Return(0));
     EXPECT_CALL(*tunnel, Close()).WillOnce(Return(0));
@@ -176,7 +206,8 @@ TEST_F(TestSecureTunnelContext, OnStreamStartInvalidPortHigh)
     context = unique_ptr<MockSecureTunnelingContext>(
         new MockSecureTunnelingContext(manager, rootCa, accessToken, endpoint, 65536, nullptr));
 
-    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _)).WillOnce(DoAll(InvokeArgument<4>(), Return(tunnel)));
+    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _))
+        .WillOnce(DoAll(InvokeArgument<4>(NO_TUNNEL, 0, StreamStarted(nullptr, 0)), Return(tunnel)));
     EXPECT_CALL(*context, CreateTcpForward()).Times(0);
     EXPECT_CALL(*tunnel, Connect()).WillOnce(Return(0));
     EXPECT_CALL(*tunnel, Close()).WillOnce(Return(0));
@@ -233,7 +264,8 @@ TEST_F(TestSecureTunnelContext, OnDataReceive)
         new MockSecureTunnelingContext(manager, rootCa, accessToken, endpoint, port, nullptr));
 
     EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _))
-        .WillOnce(DoAll(InvokeArgument<4>(), InvokeArgument<3>(data), Return(tunnel)));
+        .WillOnce(DoAll(
+            InvokeArgument<4>(NO_TUNNEL, 0, StreamStarted(nullptr, 0)), InvokeArgument<3>(data), Return(tunnel)));
     EXPECT_CALL(*context, CreateTcpForward()).WillOnce(Return(tcpForward));
     EXPECT_CALL(*tcpForward, Connect()).WillOnce(Return(0));
     EXPECT_CALL(*tcpForward, SendData(_)).Times(1);
@@ -263,4 +295,72 @@ TEST_F(TestSecureTunnelContext, OnConnectionShutdown)
     ASSERT_TRUE(context->ConnectToSecureTunnel());
 
     EXPECT_EQ(std::future_status::ready, promise.get_future().wait_for(std::chrono::seconds(3)));
+}
+
+/**
+ * Data from the local TCP port must carry the stream's service ID and connection ID, or the SDK drops it as a
+ * protocol version mismatch (seen with AWS opening streams with service ID "TIVA", i.e. protocol V2).
+ */
+static void ExpectReplyTaggedWith(
+    TestSecureTunnelContext &fixture,
+    const char *streamServiceId,
+    uint32_t streamConnectionId,
+    const string &expectedServiceId,
+    uint32_t expectedConnectionId)
+{
+    fixture.context = unique_ptr<MockSecureTunnelingContext>(new MockSecureTunnelingContext(
+        fixture.manager, fixture.rootCa, fixture.accessToken, fixture.endpoint, fixture.port, nullptr));
+
+    EXPECT_CALL(*fixture.context, CreateSecureTunnel(_, _, _, _, _, _, _))
+        .WillOnce(DoAll(
+            InvokeArgument<4>(NO_TUNNEL, 0, StreamStarted(streamServiceId, streamConnectionId)),
+            Return(fixture.tunnel)));
+    EXPECT_CALL(*fixture.context, CreateTcpForward()).WillOnce(Return(fixture.tcpForward));
+    EXPECT_CALL(*fixture.tcpForward, Connect()).WillOnce(Return(0));
+    EXPECT_CALL(*fixture.tunnel, Connect()).WillOnce(Return(0));
+    EXPECT_CALL(*fixture.tunnel, Close()).WillOnce(Return(0));
+    EXPECT_CALL(*fixture.tunnel, SendData(_)).Times(0);
+    EXPECT_CALL(*fixture.tunnel, SendData(expectedServiceId, expectedConnectionId, _)).WillOnce(Return(0));
+
+    ASSERT_TRUE(fixture.context->ConnectToSecureTunnel());
+    Crt::ByteBuf reply = ByteBufFromCString("reply");
+    fixture.context->OnTcpForwardDataReceive(reply);
+}
+
+TEST_F(TestSecureTunnelContext, ReplyOnV1StreamIsUntagged)
+{
+    ExpectReplyTaggedWith(*this, nullptr, 0, "", 0);
+}
+
+TEST_F(TestSecureTunnelContext, ReplyOnV2StreamCarriesServiceId)
+{
+    ExpectReplyTaggedWith(*this, "TIVA", 0, "TIVA", 0);
+}
+
+TEST_F(TestSecureTunnelContext, ReplyOnV3StreamCarriesServiceAndConnectionId)
+{
+    ExpectReplyTaggedWith(*this, "SSH", 7, "SSH", 7);
+}
+
+TEST_F(TestSecureTunnelContext, StreamIdsClearedOnStreamReset)
+{
+    /**
+     * After a stream reset, data is no longer tagged with the old stream's service ID
+     */
+    context = unique_ptr<MockSecureTunnelingContext>(
+        new MockSecureTunnelingContext(manager, rootCa, accessToken, endpoint, port, nullptr));
+
+    EXPECT_CALL(*context, CreateSecureTunnel(_, _, _, _, _, _, _))
+        .WillOnce(DoAll(
+            InvokeArgument<4>(NO_TUNNEL, 0, StreamStarted("GW", 0)), InvokeArgument<5>(), Return(tunnel)));
+    EXPECT_CALL(*context, CreateTcpForward()).WillOnce(Return(tcpForward));
+    EXPECT_CALL(*context, DisconnectFromTcpForward()).Times(1);
+    EXPECT_CALL(*tcpForward, Connect()).WillOnce(Return(0));
+    EXPECT_CALL(*tunnel, Connect()).WillOnce(Return(0));
+    EXPECT_CALL(*tunnel, Close()).WillOnce(Return(0));
+    EXPECT_CALL(*tunnel, SendData(string(""), 0u, _)).WillOnce(Return(0));
+
+    ASSERT_TRUE(context->ConnectToSecureTunnel());
+    Crt::ByteBuf reply = ByteBufFromCString("late");
+    context->OnTcpForwardDataReceive(reply);
 }

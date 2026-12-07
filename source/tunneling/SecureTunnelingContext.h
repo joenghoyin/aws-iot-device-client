@@ -9,6 +9,7 @@
 #include <aws/crt/Types.h>
 #include <aws/iotsecuretunneling/SecureTunnel.h>
 #include <aws/iotsecuretunneling/SecureTunnelingNotifyResponse.h>
+#include <mutex>
 #include <string>
 
 namespace Aws
@@ -113,7 +114,7 @@ namespace Aws
                         const Aws::Iotsecuretunneling::OnConnectionShutdown &onConnectionShutdown,
                         const Aws::Iotsecuretunneling::OnSendDataComplete &onSendDataComplete,
                         const Aws::Iotsecuretunneling::OnDataReceive &onDataReceive,
-                        const Aws::Iotsecuretunneling::OnStreamStart &onStreamStart,
+                        const Aws::Iotsecuretunneling::OnStreamStarted &onStreamStarted,
                         const Aws::Iotsecuretunneling::OnStreamReset &onStreamReset,
                         const Aws::Iotsecuretunneling::OnSessionReset &onSessionReset);
 
@@ -161,7 +162,18 @@ namespace Aws
                     void OnDataReceive(const Crt::ByteBuf &data) const;
 
                     /**
-                     * \brief Callback when secure tunnel stream_start is received
+                     * \brief Callback when secure tunnel stream_start is received. Records the stream's service ID
+                     * and connection ID, which outgoing data must carry, then connects the local TCP forward.
+                     *
+                     * @param errorCode non-zero if the SDK could not set up the stream
+                     * @param eventData the STREAM START's service ID and connection ID
+                     */
+                    void OnStreamStarted(
+                        int errorCode,
+                        const Aws::Iotsecuretunneling::StreamStartedEventData &eventData);
+
+                    /**
+                     * \brief Connect the local TCP forward for a newly started stream
                      */
                     void OnStreamStart();
 
@@ -232,6 +244,22 @@ namespace Aws
                      * \brief Manages local TCP port forward
                      */
                     std::shared_ptr<TcpForward> mTcpForward;
+
+                    /**
+                     * \brief Guards mStreamServiceId and mStreamConnectionId, which are written on the tunnel's event
+                     * loop and read on the TCP forward's
+                     */
+                    mutable std::mutex mStreamMutex;
+
+                    /**
+                     * \brief Service ID of the active stream (empty for protocol V1)
+                     */
+                    std::string mStreamServiceId;
+
+                    /**
+                     * \brief Connection ID of the active stream (0 for protocol V1 and V2)
+                     */
+                    uint32_t mStreamConnectionId{0};
 
                     /**
                      * \brief Save the MQTT new tunnel notification that results in the creation of this tunnel context.

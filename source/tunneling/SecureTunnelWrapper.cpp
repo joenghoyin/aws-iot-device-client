@@ -20,24 +20,26 @@ SecureTunnelWrapper::SecureTunnelWrapper(
     const Aws::Iotsecuretunneling::OnConnectionShutdown &onConnectionShutdown,
     const Aws::Iotsecuretunneling::OnSendDataComplete &onSendDataComplete,
     const Aws::Iotsecuretunneling::OnDataReceive &onDataReceive,
-    const Aws::Iotsecuretunneling::OnStreamStart &onStreamStart,
+    const Aws::Iotsecuretunneling::OnStreamStarted &onStreamStarted,
     const Aws::Iotsecuretunneling::OnStreamReset &onStreamReset,
     const Aws::Iotsecuretunneling::OnSessionReset &onSessionReset)
-    : secureTunnel(new Aws::Iotsecuretunneling::SecureTunnel(
-          allocator,
-          bootstrap,
-          socketOptions,
-          accessToken,
-          localProxyMode,
-          endpoint,
-          rootCa,
-          onConnectionComplete,
-          onConnectionShutdown,
-          onSendDataComplete,
-          onDataReceive,
-          onStreamStart,
-          onStreamReset,
-          onSessionReset))
+    : secureTunnel((Aws::Iotsecuretunneling::SecureTunnelBuilder(
+                        allocator,
+                        *bootstrap,
+                        socketOptions,
+                        accessToken,
+                        localProxyMode,
+                        endpoint))
+                       .WithRootCa(rootCa)
+                       .WithOnConnectionComplete(onConnectionComplete)
+                       .WithOnConnectionShutdown(onConnectionShutdown)
+                       .WithOnSendDataComplete(onSendDataComplete)
+                       .WithOnDataReceive(onDataReceive)
+                       .WithOnStreamStarted(onStreamStarted)
+                       .WithOnStreamReset(onStreamReset)
+                       .WithOnSessionReset(onSessionReset)
+                       .Build()),
+      mAllocator(allocator)
 {
 }
 
@@ -54,7 +56,7 @@ SecureTunnelWrapper::SecureTunnelWrapper(
     const Aws::Iotsecuretunneling::OnConnectionShutdown &onConnectionShutdown,
     const Aws::Iotsecuretunneling::OnSendDataComplete &onSendDataComplete,
     const Aws::Iotsecuretunneling::OnDataReceive &onDataReceive,
-    const Aws::Iotsecuretunneling::OnStreamStart &onStreamStart,
+    const Aws::Iotsecuretunneling::OnStreamStarted &onStreamStarted,
     const Aws::Iotsecuretunneling::OnStreamReset &onStreamReset,
     const Aws::Iotsecuretunneling::OnSessionReset &onSessionReset)
     : secureTunnel((Aws::Iotsecuretunneling::SecureTunnelBuilder(
@@ -70,33 +72,71 @@ SecureTunnelWrapper::SecureTunnelWrapper(
                        .WithOnConnectionShutdown(onConnectionShutdown)
                        .WithOnSendDataComplete(onSendDataComplete)
                        .WithOnDataReceive(onDataReceive)
-                       .WithOnStreamStart(onStreamStart)
-                       .WithOnStreamReset(onSessionReset)
+                       .WithOnStreamStarted(onStreamStarted)
+                       .WithOnStreamReset(onStreamReset)
                        .WithOnSessionReset(onSessionReset)
-                       .Build())
+                       .Build()),
+      mAllocator(allocator)
 {
 }
 
 int SecureTunnelWrapper::Connect()
 {
+    if (!secureTunnel)
+    {
+        return AWS_OP_ERR;
+    }
     return secureTunnel->Connect();
 }
 
 int SecureTunnelWrapper::Close()
 {
+    if (!secureTunnel)
+    {
+        return AWS_OP_ERR;
+    }
     return secureTunnel->Close();
 }
 
 int SecureTunnelWrapper::SendData(const Aws::Crt::ByteCursor &data)
 {
+    if (!secureTunnel)
+    {
+        return AWS_OP_ERR;
+    }
     return secureTunnel->SendData(data);
+}
+
+int SecureTunnelWrapper::SendData(
+    const std::string &serviceId,
+    uint32_t connectionId,
+    const Aws::Crt::ByteCursor &data)
+{
+    if (!secureTunnel)
+    {
+        return AWS_OP_ERR;
+    }
+    auto message = std::make_shared<Aws::Iotsecuretunneling::Message>(
+        data, mAllocator != nullptr ? mAllocator : Aws::Crt::ApiAllocator());
+    if (!serviceId.empty())
+    {
+        message->WithServiceId(aws_byte_cursor_from_c_str(serviceId.c_str()));
+    }
+    if (connectionId != 0)
+    {
+        message->WithConnectionId(connectionId);
+    }
+    return secureTunnel->SendMessage(message);
 }
 
 void SecureTunnelWrapper::Shutdown()
 {
-    secureTunnel->Shutdown();
+    if (secureTunnel)
+    {
+        secureTunnel->Shutdown();
+    }
 }
 bool SecureTunnelWrapper::IsValid()
 {
-    return secureTunnel->IsValid();
+    return secureTunnel && secureTunnel->IsValid();
 }
