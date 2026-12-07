@@ -10,6 +10,7 @@
 #include "util/EnvUtils.h"
 #include "util/LockFile.h"
 #include "util/Retry.h"
+#include "util/WatchdogHeartbeat.h"
 
 #if !defined(EXCLUDE_DD)
 
@@ -98,6 +99,7 @@ constexpr char TAG[] = "Main.cpp";
 shared_ptr<FeatureRegistry> features;
 shared_ptr<SharedCrtResourceManager> resourceManager;
 unique_ptr<LockFile> lockFile;
+unique_ptr<WatchdogHeartbeat> watchdogHeartbeat;
 bool attemptingShutdown{false};
 Config config;
 
@@ -623,6 +625,9 @@ int main(int argc, char *argv[])
 #endif
 
     resourceManager->startDeviceClientFeatures();
+
+    // Tell the gateway watchdog the client is alive (see WatchdogHeartbeat.h)
+    watchdogHeartbeat = unique_ptr<WatchdogHeartbeat>(new WatchdogHeartbeat());
 
     // Now allow this thread to sleep until it's interrupted by a signal
     while (true)
