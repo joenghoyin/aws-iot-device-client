@@ -1,0 +1,31 @@
+# Build environment for the Eguana i.MX6UL gateway (armhf, Cortex-A7).
+#
+# Ubuntu 20.04 is used on purpose: its cross toolchain links against glibc 2.31, which is older than the
+# gateway's (2.32 on the current image), so the binary runs there. Newer Ubuntu releases would link against a
+# glibc the gateway does not have.
+#
+# Used by ../build-imx6ul.sh; see ../docs/BUILD_IMX6UL.md.
+FROM ubuntu:20.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git wget ca-certificates perl pkg-config \
+      gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
+      qemu-user \
+    && rm -rf /var/lib/apt/lists/*
+
+# OpenSSL for armhf, installed where cmake-toolchain/Toolchain-armhf.cmake looks for it.
+# The Device Client links it statically, so nothing needs to be installed on the gateway.
+ARG OPENSSL_VERSION=1.1.1w
+ARG OPENSSL_TAG=OpenSSL_1_1_1w
+ARG INSTALL_DIR=/usr/lib/arm-linux-gnueabihf
+RUN cd /tmp \
+    && wget -q https://github.com/openssl/openssl/releases/download/${OPENSSL_TAG}/openssl-${OPENSSL_VERSION}.tar.gz \
+    && tar xzf openssl-${OPENSSL_VERSION}.tar.gz \
+    && cd openssl-${OPENSSL_VERSION} \
+    && ./Configure linux-generic32 shared --prefix=$INSTALL_DIR --openssldir=$INSTALL_DIR/openssl \
+         --cross-compile-prefix=/usr/bin/arm-linux-gnueabihf- \
+    && make -j"$(nproc)" \
+    && make install_sw \
+    && cd / && rm -rf /tmp/openssl-${OPENSSL_VERSION}*

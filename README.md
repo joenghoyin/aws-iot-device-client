@@ -61,6 +61,7 @@ The AWS IoT Device Client is currently compatible with x86_64, aarch64, armv7l, 
 + [Building from source](#building-from-source)
 + [Running the tests](#running-the-tests)
 + [Advanced Compilation](docs/COMPILATION.md)
++ [Building for the Eguana i.MX6UL gateway](docs/BUILD_IMX6UL.md)
 
 [*Back To The Top*](#aws-iot-device-client)
 

@@ -7,6 +7,7 @@
     - [Building a Release Candidate](#building-a-release-candidate)
     - [Custom Compilation - Exclude Specific IoT Features to Reduce Executable Footprint](#custom-compilation---exclude-specific-iot-features-to-reduce-executable-footprint)
     - [Cross Compiliation - Building from one architecture to the other](../cmake-toolchain/README.md)
+    - [Building for the Eguana i.MX6UL gateway](BUILD_IMX6UL.md)
 
 [*Back To The Main Readme*](../README.md)
 
@@ -115,5 +116,10 @@ cmake ../ -DEXCLUDE_DD=ON
 ```
 ### Cross Compiliation - Building from one architecture to the other
 [Cross Compiliation READMD](../cmake-toolchain/README.md)
+
+### Building for the Eguana i.MX6UL gateway
+Run `./build-imx6ul.sh`. It cross-compiles in Docker, runs the unit tests under qemu, and writes
+`build/aws-iot-device-client-armhf`. See [BUILD_IMX6UL.md](BUILD_IMX6UL.md) for details, installation and
+gateway-specific behaviour.
 
 [*Back To The Top*](#advanced-compilation)
