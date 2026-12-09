@@ -120,6 +120,15 @@ namespace Aws
                      */
                     void FlushSendBuffer();
 
+                    /**
+                     * \brief Closes the socket on its event loop and frees it and the send buffer.
+                     *
+                     * aws_socket_close only works on the socket's event loop thread for a connecting or connected
+                     * socket, and closing there also cancels a connect still in flight, so its callback never runs
+                     * on a TcpForward that is gone.
+                     */
+                    void CloseSocket();
+
                     //
                     // Member data
                     //
@@ -158,6 +167,8 @@ namespace Aws
                      * \brief Is the socket connected yet?
                      */
                     bool mConnected{false};
+                    /** Set by the constructor that sets up mSocket and mSendBuffer (the other one is for tests) */
+                    bool mSocketInitialized{false};
 
                     /**
                      * \brief A buffer to store data from the secure tunnel. This is only used before the socket is

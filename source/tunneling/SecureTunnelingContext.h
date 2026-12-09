@@ -105,6 +105,13 @@ namespace Aws
                      */
                     void OnTcpForwardDataReceive(const Crt::ByteBuf &data) const;
 
+                    /**
+                     * \brief Callback when data is received from secure tunnel
+                     *
+                     * @param data data received from the secure tunnel
+                     */
+                    void OnDataReceive(const Crt::ByteBuf &data) const;
+
                   private:
                     /**
                      * \brief Create a Secure Tunnel instance
@@ -154,12 +161,6 @@ namespace Aws
                      */
                     void OnSendDataComplete(int errorCode) const;
 
-                    /**
-                     * \brief Callback when data is received from secure tunnel
-                     *
-                     * @param data data received from the secure tunnel
-                     */
-                    void OnDataReceive(const Crt::ByteBuf &data) const;
 
                     /**
                      * \brief Callback when secure tunnel stream_start is received. Records the stream's service ID

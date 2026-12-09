@@ -46,6 +46,7 @@ class MockSecureTunnelingContext : public SecureTunnelingContext
     MOCK_METHOD(void, DisconnectFromTcpForward, (), (override));
 
     // Let tests feed data as if it came from the local TCP port
+    using SecureTunnelingContext::OnDataReceive;
     using SecureTunnelingContext::OnTcpForwardDataReceive;
 };
 
@@ -363,4 +364,17 @@ TEST_F(TestSecureTunnelContext, StreamIdsClearedOnStreamReset)
     ASSERT_TRUE(context->ConnectToSecureTunnel());
     Crt::ByteBuf reply = ByteBufFromCString("late");
     context->OnTcpForwardDataReceive(reply);
+}
+
+TEST_F(TestSecureTunnelContext, TunnelDataWithoutALocalConnectionIsDropped)
+{
+    /**
+     * Data from the tunnel for a stream that was reset (or before one started) has no TcpForward to go to: it is
+     * dropped. It used to be passed to the empty TcpForward and crash the client.
+     */
+    context = unique_ptr<MockSecureTunnelingContext>(
+        new MockSecureTunnelingContext(manager, rootCa, accessToken, endpoint, port, nullptr));
+    EXPECT_CALL(*tcpForward, SendData(_)).Times(0);
+    Crt::ByteBuf data = ByteBufFromCString("late");
+    context->OnDataReceive(data);
 }

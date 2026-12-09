@@ -172,6 +172,12 @@ namespace Aws
                 void SecureTunnelingContext::OnDataReceive(const Crt::ByteBuf &data) const
                 {
                     LOGM_DEBUG(TAG, "SecureTunnelingContext::OnDataReceive data.len=%zu", data.len);
+                    if (!mTcpForward)
+                    {
+                        // data for a stream that was reset, or before one started: nothing to forward it to
+                        LOG_WARN(TAG, "Received data from the tunnel without a local connection; dropping it");
+                        return;
+                    }
                     mTcpForward->SendData(aws_byte_cursor_from_buf(&data));
                 }
 

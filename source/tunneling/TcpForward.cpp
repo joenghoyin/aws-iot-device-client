@@ -3,7 +3,12 @@
 
 #include "TcpForward.h"
 #include "../logging/LoggerFactory.h"
+#include <aws/common/task_scheduler.h>
 #include <aws/crt/io/SocketOptions.h>
+#include <aws/io/event_loop.h>
+
+#include <condition_variable>
+#include <mutex>
 
 using namespace std;
 using namespace Aws::Iot::DeviceClient::Logging;
@@ -32,6 +37,7 @@ namespace Aws
                     aws_socket_init(&mSocket, sharedCrtResourceManager->getAllocator(), &socketOptions.GetImpl());
 
                     aws_byte_buf_init(&mSendBuffer, sharedCrtResourceManager->getAllocator(), 1);
+                    mSocketInitialized = true;
                 }
 
                 TcpForward::TcpForward(
@@ -43,12 +49,57 @@ namespace Aws
 
                 TcpForward::~TcpForward()
                 {
-                    if (mConnected)
+                    // Always, not only once connected: a stream reset while the connect was still in flight (e.g.
+                    // an ECI client that connected to the proxy and closed at once) left the socket open with the
+                    // connect pending, and its callback then ran on this freed object and crashed the client.
+                    if (mSocketInitialized)
+                    {
+                        CloseSocket();
+                    }
+                }
+
+                namespace
+                {
+                    struct CloseTask
+                    {
+                        aws_task task{};
+                        aws_socket *socket{nullptr};
+                        std::mutex mutex;
+                        std::condition_variable done;
+                        bool closed{false};
+                    };
+
+                    void sCloseOnEventLoop(aws_task *, void *arg, aws_task_status)
+                    {
+                        auto *close = static_cast<CloseTask *>(arg);
+                        aws_socket_close(close->socket);
+                        std::lock_guard<std::mutex> lock(close->mutex);
+                        close->closed = true;
+                        close->done.notify_one();
+                    }
+                } // namespace
+
+                void TcpForward::CloseSocket()
+                {
+                    aws_event_loop *eventLoop = mSocket.event_loop;
+                    if (eventLoop != nullptr && !aws_event_loop_thread_is_callers_thread(eventLoop))
+                    {
+                        // Usually called on the loop already (stream reset callbacks run on it); from another thread
+                        // (e.g. shutting down), close it there and wait
+                        CloseTask close;
+                        close.socket = &mSocket;
+                        aws_task_init(&close.task, sCloseOnEventLoop, &close, "tcp_forward_close");
+                        std::unique_lock<std::mutex> lock(close.mutex);
+                        aws_event_loop_schedule_task_now(eventLoop, &close.task);
+                        close.done.wait(lock, [&close] { return close.closed; });
+                    }
+                    else
                     {
                         aws_socket_close(&mSocket);
-                        aws_socket_clean_up(&mSocket);
-                        aws_byte_buf_clean_up(&mSendBuffer);
                     }
+                    aws_socket_clean_up(&mSocket);
+                    aws_byte_buf_clean_up(&mSendBuffer);
+                    mConnected = false;
                 }
 
                 int TcpForward::Connect()
@@ -58,8 +109,7 @@ namespace Aws
                     snprintf(endpoint.address, AWS_ADDRESS_MAX_LEN, "%s", mAddress.c_str());
                     endpoint.port = mPort;
 
-                    aws_event_loop *eventLoop = aws_event_loop_group_get_next_loop(
-                        mSharedCrtResourceManager->getEventLoopGroup()->GetUnderlyingHandle());
+                    aws_event_loop *eventLoop = mSharedCrtResourceManager->getNextEventLoop();
 
                     aws_socket_connect_options connect_options{};
                     connect_options.remote_endpoint = &endpoint;
