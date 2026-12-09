@@ -1,0 +1,102 @@
+# Builds and tests the i.MX6UL gateway binary for every gateway release tag (v1.10.1.1-imx6ul,
+# v1.10.1.1-imx6ul-gateway, ...), and on demand from the Actions tab.
+# Always: the binary, its checksum and the build and test logs as a build artifact, and a summary on the run page.
+# On a tag, if the build and all unit tests pass and the binary reports the tag: a GitHub Release for the tag,
+# with the tag's message as the notes and the binary and its checksum attached. See docs/VERSION.md.
+name: Gateway release
+
+on:
+  push:
+    tags: ["v[0-9]*-imx6ul*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # to create the release
+
+concurrency:
+  group: gateway-release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # tags, for the version
+
+      - name: Fetch the tags as they are
+        # checkout can turn the pushed tag into a lightweight one, which loses its message (the release notes)
+        run: git fetch --force --tags origin
+
+      - name: Check the tag
+        if: env.TAG != ''
+        run: |
+          if [ "$(git cat-file -t "$TAG")" != tag ]; then
+            echo "::error::$TAG is a lightweight tag. Release tags must be annotated (git tag -a), with the release notes as the message."
+            exit 1
+          fi
+
+      - name: Free disk space
+        # the AWS SDK sources and build need several GB
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Build and run the unit tests
+        run: mkdir -p build && ./build-imx6ul.sh --clean 2>&1 | tee build/build-imx6ul.log
+        shell: bash -o pipefail {0}
+
+      - name: Check the version
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^  version: //p' build/build-imx6ul.log)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ]; then
+            expected="$TAG-$(git rev-parse --short HEAD)"
+            if [ "$version" != "$expected" ]; then
+              echo "::error::The binary reports $version, expected $expected."
+              exit 1
+            fi
+          fi
+          case "$version" in *-dirty) echo "::error::The build is from uncommitted changes: $version"; exit 1 ;; esac
+          (cd build && sha256sum aws-iot-device-client-armhf > aws-iot-device-client-armhf.sha256)
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Gateway build ${{ steps.version.outputs.version || github.ref_name }}"
+            echo
+            grep -a -E '^\[  (PASSED|FAILED) ' build/test.log 2>/dev/null || echo "The unit tests did not run."
+            echo
+            sed -n '/^Built /,$p' build/build-imx6ul.log 2>/dev/null | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the binary and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-iot-device-client-armhf-${{ github.ref_name }}
+          path: |
+            build/aws-iot-device-client-armhf
+            build/aws-iot-device-client-armhf.sha256
+            build/build-imx6ul.log
+            build/cmake.log
+            build/make.log
+            build/test.log
+          if-no-files-found: warn
+
+      - name: Publish the release
+        if: success() && env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files="build/aws-iot-device-client-armhf build/aws-iot-device-client-armhf.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" --title "$TAG" --notes-from-tag --verify-tag $files
+          fi

@@ -93,28 +93,37 @@ Rules:
    ```
    git tag -a v1.10.1.1-imx6ul -m "v1.10.1.1-imx6ul: <summary of changes>"
    ```
-3. **Build it from a clean build folder, with tests:**
-   ```
-   ./build-imx6ul.sh --clean
-   ```
-4. **Check the version** the build prints. It must be the tag followed by the tagged commit, without `-dirty`. Get
-   the tagged commit with:
-   ```
-   git rev-parse --short v1.10.1.1-imx6ul^{commit}
-   ```
-   For example, if that prints `fec4a57`, the build must print `version: v1.10.1.1-imx6ul-fec4a57`.
-5. **Push the branch and the tag:**
+3. **Push the branch and the tag:**
    ```
    git push origin imx6ul-gateway v1.10.1.1-imx6ul
    ```
-6. **Publish the binary** with its checksum, for example as a GitHub release on the fork:
+4. **Let GitHub Actions build and release it.** The tag push starts the
+   [Gateway release](../.github/workflows/release-imx6ul.yml) workflow for any tag matching `v[0-9]*-imx6ul*`
+   (such as `v1.10.1.1-imx6ul` or `v1.10.1.1-imx6ul-gateway`). It:
+   - refuses a lightweight tag: the tag's message is the release notes;
+   - runs `./build-imx6ul.sh --clean`, which builds the binary and runs all unit tests under qemu;
+   - checks that the binary reports the tag followed by the tagged commit (e.g. `v1.10.1.1-imx6ul-fec4a57`),
+     without `-dirty`;
+   - creates the GitHub release for the tag, with the tag's message as notes and
+     `aws-iot-device-client-armhf` and `aws-iot-device-client-armhf.sha256` attached.
+
+   Every run keeps the binary, checksum and build and test logs as a build artifact, and shows the test result and
+   checksum on the run page. If it fails, fix the problem in a new commit and tag a new revision (don't move a pushed
+   tag). Re-running the workflow for a tag whose release exists replaces the attached files.
+
+   **Run workflow** on the Actions tab builds and tests any branch without releasing it. GitHub doesn't run workflows
+   in a fork until they are enabled on its Actions tab.
+
+   To build a release by hand instead, run `./build-imx6ul.sh --clean`, check the version as above
+   (`git rev-parse --short v1.10.1.1-imx6ul^{commit}` gives the tagged commit), and attach the binary and its
+   checksum to a release:
    ```
    sha256sum build/aws-iot-device-client-armhf > build/aws-iot-device-client-armhf.sha256
    gh release create v1.10.1.1-imx6ul build/aws-iot-device-client-armhf build/aws-iot-device-client-armhf.sha256 \
-     --title v1.10.1.1-imx6ul --notes "<release notes>"
+     --title v1.10.1.1-imx6ul --notes-from-tag
    ```
-7. **Install it** on gateways (see [BUILD_IMX6UL.md](BUILD_IMX6UL.md#installing-on-a-gateway)), and check
-   `aws-iot-device-client -v` on one of them.
+5. **Install it** on gateways from the release (see [BUILD_IMX6UL.md](BUILD_IMX6UL.md#installing-on-a-gateway)), check
+   the SHA-256 against the release's `.sha256` file, and check `aws-iot-device-client -v` on one of them.
 
 ## Merging upstream changes
 

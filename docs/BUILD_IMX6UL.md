@@ -26,7 +26,7 @@ version, its SHA-256 and the highest glibc version it needs.
 The version comes from the nearest git tag and always ends with the commit it was built from. On or after one of our
 release tags it is `<tag>-<commit>`, for example `v1.10.1.1-imx6ul-fec4a57`. After an upstream tag it also counts
 the commits since it: `v1.10.1.8-f75e325` is 8 commits after `v1.10.1`. A `-dirty` suffix means the build
-included uncommitted changes. To release, tag the commit and build it (see
+included uncommitted changes. To release, tag the commit and push the tag: GitHub Actions builds, tests and publishes it (see
 [VERSION.md](VERSION.md#releasing)). On a gateway, `aws-iot-device-client -v` (or `--version`) prints the version,
 and the client logs it at startup: `Now running AWS IoT Device Client version …`.
 
