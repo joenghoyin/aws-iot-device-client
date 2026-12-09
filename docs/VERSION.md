@@ -105,7 +105,7 @@ Rules:
    - checks that the binary reports the tag followed by the tagged commit (e.g. `v1.10.1.1-imx6ul-fec4a57`),
      without `-dirty`;
    - creates the GitHub release for the tag, with the tag's message as notes and
-     `aws-iot-device-client-armhf` and `aws-iot-device-client-armhf.sha256` attached.
+     `aws-iot-device-client` and `aws-iot-device-client.sha256` attached.
 
    Every run keeps the binary, checksum and build and test logs as a build artifact, and shows the test result and
    checksum on the run page. If it fails, fix the problem in a new commit and tag a new revision (don't move a pushed
@@ -118,8 +118,8 @@ Rules:
    (`git rev-parse --short v1.10.1.1-imx6ul^{commit}` gives the tagged commit), and attach the binary and its
    checksum to a release:
    ```
-   sha256sum build/aws-iot-device-client-armhf > build/aws-iot-device-client-armhf.sha256
-   gh release create v1.10.1.1-imx6ul build/aws-iot-device-client-armhf build/aws-iot-device-client-armhf.sha256 \
+   (cd build/imx6ul && sha256sum aws-iot-device-client > aws-iot-device-client.sha256)
+   gh release create v1.10.1.1-imx6ul build/imx6ul/aws-iot-device-client build/imx6ul/aws-iot-device-client.sha256 \
      --title v1.10.1.1-imx6ul --notes-from-tag
    ```
 5. **Install it** on gateways from the release (see [BUILD_IMX6UL.md](BUILD_IMX6UL.md#installing-on-a-gateway)), check

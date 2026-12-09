@@ -20,7 +20,7 @@ OpenSSL).
 ./build-imx6ul.sh
 ```
 
-The result is `build/aws-iot-device-client-armhf`: a stripped binary of about 4 MB. The script prints its
+The result is `build/imx6ul/aws-iot-device-client`: a stripped binary of about 4 MB. The script prints its
 version, its SHA-256 and the highest glibc version it needs.
 
 The version comes from the nearest git tag and always ends with the commit it was built from. On or after one of our
@@ -63,7 +63,7 @@ a suspended run keeps holding the build (see [Troubleshooting](#troubleshooting)
    (see [patches/README.md](../patches/README.md)). The configure log shows `Applied SDK patch: …`.
 3. **Build.** It builds the client and, unless `--no-tests` is given, the unit-test binary.
 4. **Test.** The unit tests run under `qemu-arm`. The script stops if any test fails.
-5. **Package.** The binary is stripped to `build/aws-iot-device-client-armhf`. The script checks that it needs
+5. **Package.** The binary is stripped to `build/imx6ul/aws-iot-device-client`. The script checks that it needs
    nothing newer than glibc 2.32.
 
 OpenSSL, libstdc++ and libgcc are linked statically. The binary only needs the C library on the gateway:
@@ -92,7 +92,7 @@ The gateway runs the client as `/sbin/aws-iot-device-client`, from `/etc/init.d/
    Once the new client is installed, an `SSH` secure tunnel starts dropbear by itself.
 2. Copy the binary. Use `-O`: dropbear has no SFTP server, so scp has to use the old protocol.
    ```
-   scp -O build/aws-iot-device-client-armhf root@10.3.2.1:/tmp/aws-iot-device-client
+   scp -O build/imx6ul/aws-iot-device-client root@10.3.2.1:/tmp/aws-iot-device-client
    ```
 3. On the gateway, check the SHA-256 against the one the build printed, and the version:
    ```

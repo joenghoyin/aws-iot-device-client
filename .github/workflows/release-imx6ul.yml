@@ -61,7 +61,7 @@ jobs:
             fi
           fi
           case "$version" in *-dirty) echo "::error::The build is from uncommitted changes: $version"; exit 1 ;; esac
-          (cd build && sha256sum aws-iot-device-client-armhf > aws-iot-device-client-armhf.sha256)
+          (cd build/imx6ul && sha256sum aws-iot-device-client > aws-iot-device-client.sha256)
 
       - name: Summary
         if: always()
@@ -79,10 +79,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: aws-iot-device-client-armhf-${{ github.ref_name }}
+          name: aws-iot-device-client-${{ github.ref_name }}
           path: |
-            build/aws-iot-device-client-armhf
-            build/aws-iot-device-client-armhf.sha256
+            build/imx6ul/aws-iot-device-client
+            build/imx6ul/aws-iot-device-client.sha256
             build/build-imx6ul.log
             build/cmake.log
             build/make.log
@@ -94,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files="build/aws-iot-device-client-armhf build/aws-iot-device-client-armhf.sha256"
+          files="build/imx6ul/aws-iot-device-client build/imx6ul/aws-iot-device-client.sha256"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
           else

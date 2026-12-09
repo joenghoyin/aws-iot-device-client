@@ -7,13 +7,13 @@
 #   --rebuild-image  rebuild the build image even if it exists
 #   --clean          delete build/armhf first (forces the SDK to be fetched and built again)
 #
-# Output: build/aws-iot-device-client-armhf (stripped), ready to copy to /sbin/aws-iot-device-client on the gateway.
+# Output: build/imx6ul/aws-iot-device-client (stripped), ready to copy to /sbin/aws-iot-device-client on the gateway.
 # See docs/BUILD_IMX6UL.md.
 set -euo pipefail
 
 IMAGE=aws-iot-dc-imx6ul-builder
 BUILD_DIR=build/armhf
-OUTPUT=build/aws-iot-device-client-armhf
+OUTPUT=build/imx6ul/aws-iot-device-client
 # Highest glibc symbol version the binary may need; the gateway image has glibc 2.32.
 MAX_GLIBC=2.32
 
@@ -182,6 +182,7 @@ if [[ $run_tests == 1 ]]; then
 fi
 
 echo "==> Stripping to $OUTPUT"
+mkdir -p "$(dirname "$OUTPUT")"
 in_docker "arm-linux-gnueabihf-strip -o /src/$OUTPUT aws-iot-device-client"
 
 needed=$(in_docker "arm-linux-gnueabihf-objdump -T /src/$OUTPUT | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1")
