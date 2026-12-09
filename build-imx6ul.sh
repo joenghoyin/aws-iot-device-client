@@ -1,31 +1,39 @@
 #!/bin/bash
 # Cross-compile the AWS IoT Device Client for the Eguana i.MX6UL gateway (armhf) in Docker.
 #
-# Usage: ./build-imx6ul.sh [--no-tests] [--rebuild-image] [--clean]
+# Usage: ./build-imx6ul.sh [--no-tests | --build-only | --test-only] [--rebuild-image] [--clean]
 #
-#   --no-tests       skip building and running the unit tests under qemu
+#   (default)        build the client and the unit tests, run the tests under qemu, then package both
+#   --no-tests       build and package the client only
+#   --build-only     build and package the client and the unit tests, without running the tests
+#   --test-only      only run the unit tests of an earlier build (log: build/test.log)
 #   --rebuild-image  rebuild the build image even if it exists
 #   --clean          delete build/armhf first (forces the SDK to be fetched and built again)
 #
-# Output: build/imx6ul/aws-iot-device-client (stripped), ready to copy to /sbin/aws-iot-device-client on the gateway.
-# See docs/BUILD_IMX6UL.md.
+# Output (stripped): build/imx6ul/aws-iot-device-client, ready to copy to /sbin/aws-iot-device-client on the
+# gateway, and build/imx6ul/test-aws-iot-device-client, the unit tests. See docs/BUILD_IMX6UL.md.
 set -euo pipefail
 
 IMAGE=aws-iot-dc-imx6ul-builder
 BUILD_DIR=build/armhf
 OUTPUT=build/imx6ul/aws-iot-device-client
+TEST_OUTPUT=build/imx6ul/test-aws-iot-device-client
 # Highest glibc symbol version the binary may need; the gateway image has glibc 2.32.
 MAX_GLIBC=2.32
 
+build_tests=1
 run_tests=1
+build=1
 rebuild_image=0
 clean=0
 for arg in "$@"; do
     case "$arg" in
-        --no-tests) run_tests=0 ;;
+        --no-tests) build_tests=0; run_tests=0 ;;
+        --build-only) run_tests=0 ;;
+        --test-only) build=0 ;;
         --rebuild-image) rebuild_image=1 ;;
         --clean) clean=1 ;;
-        -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -72,6 +80,11 @@ if [[ $rebuild_image == 1 ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1;
     docker build -t "$IMAGE" -f cmake-toolchain/Dockerfile.imx6ul cmake-toolchain
 fi
 
+if [[ $build == 0 && $clean == 1 ]]; then
+    echo "ERROR: --test-only runs the tests of an earlier build; it can't be combined with --clean" >&2
+    exit 2
+fi
+
 if [[ $clean == 1 ]]; then
     echo "==> Removing $BUILD_DIR"
     rm -rf "$BUILD_DIR"
@@ -79,7 +92,7 @@ fi
 mkdir -p "$BUILD_DIR"
 
 targets="aws-iot-device-client"
-[[ $run_tests == 1 ]] && targets="$targets test-aws-iot-device-client"
+[[ $build_tests == 1 ]] && targets="$targets test-aws-iot-device-client"
 
 # Run as the calling user so build files are not owned by root.
 in_docker() {
@@ -150,6 +163,23 @@ with_progress() {
     return $status
 }
 
+run_unit_tests() {
+    if [[ ! -x "$BUILD_DIR/test/test-aws-iot-device-client" ]]; then
+        echo "ERROR: no unit tests in $BUILD_DIR: build them first (./build-imx6ul.sh --build-only)" >&2
+        exit 1
+    fi
+    echo "==> Running unit tests under qemu-arm (log: build/test.log)"
+    # Some tests expect these paths to exist.
+    with_progress test "mkdir -p /tmp/aws-iot-device-client-test && touch /tmp/aws-iot-device-client-test-file && \
+        qemu-arm -L /usr/arm-linux-gnueabihf test/test-aws-iot-device-client > ../test.log 2>&1; \
+        status=\$?; grep -a -E '^\[  (PASSED|FAILED) ' ../test.log; exit \$status"
+}
+
+if [[ $build == 0 ]]; then
+    run_unit_tests
+    exit 0
+fi
+
 if [[ ! -d "$BUILD_DIR/aws-iot-device-sdk-cpp-v2-src" ]]; then
     echo "==> First build in this folder: configure downloads the AWS IoT Device SDK (about 2.3 GB) and the whole"
     echo "    build takes 10-20 minutes. Later builds only recompile what changed."
@@ -174,22 +204,30 @@ with_progress build "make -j\$(nproc) $targets > ../make.log 2>&1 \
     || { grep -a -n -m25 -E 'error|undefined reference' ../make.log; exit 1; }"
 
 if [[ $run_tests == 1 ]]; then
-    echo "==> Running unit tests under qemu-arm (log: build/test.log)"
-    # Some tests expect these paths to exist.
-    with_progress test "mkdir -p /tmp/aws-iot-device-client-test && touch /tmp/aws-iot-device-client-test-file && \
-        qemu-arm -L /usr/arm-linux-gnueabihf test/test-aws-iot-device-client > ../test.log 2>&1; \
-        status=\$?; grep -a -E '^\[  (PASSED|FAILED) ' ../test.log; exit \$status"
+    run_unit_tests
 fi
 
-echo "==> Stripping to $OUTPUT"
-mkdir -p "$(dirname "$OUTPUT")"
-in_docker "arm-linux-gnueabihf-strip -o /src/$OUTPUT aws-iot-device-client"
+# The highest glibc symbol version a binary needs; it must not be newer than the gateway's.
+check_glibc() {
+    local needed
+    needed=$(in_docker "arm-linux-gnueabihf-objdump -T /src/$1 | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1")
+    needed=${needed#GLIBC_}
+    if [[ "$(printf '%s\n%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]]; then
+        echo "ERROR: $1 needs glibc $needed but the gateway has $MAX_GLIBC" >&2
+        exit 1
+    fi
+    echo "$needed"
+}
 
-needed=$(in_docker "arm-linux-gnueabihf-objdump -T /src/$OUTPUT | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1")
-needed=${needed#GLIBC_}
-if [[ "$(printf '%s\n%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]]; then
-    echo "ERROR: binary needs glibc $needed but the gateway has $MAX_GLIBC" >&2
-    exit 1
+mkdir -p "$(dirname "$OUTPUT")"
+rm -f "$TEST_OUTPUT"  # never leave the tests of an older build next to this one
+echo "==> Stripping to $OUTPUT"
+in_docker "arm-linux-gnueabihf-strip -o /src/$OUTPUT aws-iot-device-client"
+needed=$(check_glibc "$OUTPUT")
+if [[ $build_tests == 1 ]]; then
+    echo "==> Stripping to $TEST_OUTPUT"
+    in_docker "arm-linux-gnueabihf-strip -o /src/$TEST_OUTPUT test/test-aws-iot-device-client"
+    test_needed=$(check_glibc "$TEST_OUTPUT")
 fi
 
 version=$(in_docker "qemu-arm -L /usr/arm-linux-gnueabihf /src/$OUTPUT --version")
@@ -200,3 +238,9 @@ echo "  version: $version"
 echo "  size:   $(stat -c %s "$OUTPUT") bytes"
 echo "  glibc:  needs $needed (gateway has $MAX_GLIBC)"
 echo "  sha256: $(sha256sum "$OUTPUT" | cut -d' ' -f1)"
+if [[ $build_tests == 1 ]]; then
+    echo "Built $TEST_OUTPUT"
+    echo "  size:   $(stat -c %s "$TEST_OUTPUT") bytes"
+    echo "  glibc:  needs $test_needed (gateway has $MAX_GLIBC)"
+    echo "  sha256: $(sha256sum "$TEST_OUTPUT" | cut -d' ' -f1)"
+fi

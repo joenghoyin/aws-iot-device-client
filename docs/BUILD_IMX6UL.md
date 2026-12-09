@@ -20,8 +20,9 @@ OpenSSL).
 ./build-imx6ul.sh
 ```
 
-The result is `build/imx6ul/aws-iot-device-client`: a stripped binary of about 4 MB. The script prints its
-version, its SHA-256 and the highest glibc version it needs.
+The result is `build/imx6ul/aws-iot-device-client`: a stripped binary of about 4 MB. The unit tests are packaged next
+to it as `build/imx6ul/test-aws-iot-device-client` (about 9 MB). The script prints the client's version, and for
+each binary its SHA-256 and the highest glibc version it needs.
 
 The version comes from the nearest git tag and always ends with the commit it was built from. On or after one of our
 release tags it is `<tag>-<commit>`, for example `v1.10.1.1-imx6ul-fec4a57`. After an upstream tag it also counts
@@ -32,7 +33,9 @@ and the client logs it at startup: `Now running AWS IoT Device Client version â€
 
 | Option | Effect |
 |---|---|
-| `--no-tests` | Build only the client. Skips building and running the unit tests. |
+| `--no-tests` | Build only the client. Skips building, running and packaging the unit tests. |
+| `--build-only` | Build and package the client and the unit tests, without running the tests. |
+| `--test-only` | Only run the unit tests of an earlier build. Nothing is configured, built or packaged. |
 | `--rebuild-image` | Rebuild the Docker build image, for example after editing its Dockerfile. |
 | `--clean` | Delete `build/armhf` first. The SDK is then fetched and built again. |
 
@@ -62,9 +65,17 @@ a suspended run keeps holding the build (see [Troubleshooting](#troubleshooting)
    rewriting the tracked `.version` file). After downloading the SDK, CMake applies the fixes in `patches/`
    (see [patches/README.md](../patches/README.md)). The configure log shows `Applied SDK patch: â€¦`.
 3. **Build.** It builds the client and, unless `--no-tests` is given, the unit-test binary.
-4. **Test.** The unit tests run under `qemu-arm`. The script stops if any test fails.
-5. **Package.** The binary is stripped to `build/imx6ul/aws-iot-device-client`. The script checks that it needs
-   nothing newer than glibc 2.32.
+4. **Test.** The unit tests run under `qemu-arm`. The script stops if any test fails. `--build-only` skips this
+   step and `--test-only` runs only this step.
+5. **Package.** The binaries are stripped to `build/imx6ul/aws-iot-device-client` and
+   `build/imx6ul/test-aws-iot-device-client`. The script checks that neither needs anything newer than glibc 2.32.
+
+The packaged unit tests can also run on a gateway. Some tests expect two paths to exist:
+```
+mkdir -p /tmp/aws-iot-device-client-test && touch /tmp/aws-iot-device-client-test-file
+./test-aws-iot-device-client
+```
+They pass under qemu; they haven't been run on a gateway yet.
 
 OpenSSL, libstdc++ and libgcc are linked statically. The binary only needs the C library on the gateway:
 `libc`, `libm`, `libpthread`, `libdl` and `ld-linux-armhf`.

@@ -119,7 +119,7 @@ cmake ../ -DEXCLUDE_DD=ON
 
 ### Building for the Eguana i.MX6UL gateway
 Run `./build-imx6ul.sh`. It cross-compiles in Docker, runs the unit tests under qemu, and writes
-`build/imx6ul/aws-iot-device-client`. See [BUILD_IMX6UL.md](BUILD_IMX6UL.md) for details, installation and
+`build/imx6ul/aws-iot-device-client` and its unit tests, `build/imx6ul/test-aws-iot-device-client`. See [BUILD_IMX6UL.md](BUILD_IMX6UL.md) for details, installation and
 gateway-specific behaviour.
 
 [*Back To The Top*](#advanced-compilation)
